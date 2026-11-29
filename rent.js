@@ -199,6 +199,18 @@ function payStep(data) {
     const ok = await place(data, slip, m); if (!ok) { b.disabled = false; b.textContent = 'I made the advance payment'; }
   };
 }
+// once a booking exists, try to move its slip from Firestore (base64) to Google Drive, replacing the record with just
+// a reference. Fire-and-forget: if the sheet is off / unreachable, the slip simply stays as the base64 record it
+// already is (nothing is lost either way – this only ever runs after the slip is already safely saved in Firestore).
+async function promoteSlipToDrive(bookingId, kind, slip) {
+  if (!R.site.sheetOn || !R.site.sheetUrl) return;
+  try {
+    const raw = String(slip.data || '').split(',').pop();
+    const r = await sheetCall(R.site.sheetUrl, { action: 'uploadSlip', bookingId, kind, data: raw, type: slip.type, name: slip.name }, 30000);
+    if (r && r.ok) await db.collection('rentSlips').doc(kind === 'balance' ? bookingId + '_bal' : bookingId)
+      .set({ driveId: r.driveId, url: r.url, type: slip.type, name: String(slip.name || r.name || 'slip').slice(0, 100), size: slip.size || r.size || 0, at: Date.now(), kind });
+  } catch (e) { /* keep the Firestore copy – nothing lost */ }
+}
 /* step 2: write the booking (+ slip) in ONE atomic batch */
 async function place(data, slip, pm) {
   const err = pm ? pm.$('#payErr') : $('#fErr'), ref = db.collection('rentBookings').doc();
@@ -212,6 +224,7 @@ async function place(data, slip, pm) {
     if (data.blocks.length) { const taken = await loadAvail(data.spaceId, data.date); if (data.blocks.some(k => taken.includes(k))) { av = { date: data.date, keys: taken }; paintAvail(); est(); err.textContent = 'Already Booked by Another Person' + (pm ? ' – please press Back and choose a different time.' : ''); return false; } }
     err.textContent = 'Sorry, the booking could not be placed. ' + errMsg(x); return false; }
   localStorage.setItem('mb_profile', JSON.stringify({ name: data.name, email: data.email, phone: data.phone }));
+  if (slip) promoteSlipToDrive(ref.id, 'advance', slip);
   if (R.site.sheetOn && R.site.sheetUrl) sheetSend(R.site.sheetUrl, { action: 'rent', rentIds: [ref.id], records: { [ref.id]: flat(data) } });
   myIds.push(ref.id); localStorage.setItem('mb_rent', JSON.stringify(myIds)); myDocs[ref.id] = { id: ref.id, ...data }; renderMy(); watchMy(ref.id);
   if (pm) pm.close();
@@ -287,7 +300,13 @@ function renderMy() {
 function attachSlip(id, kind, file) {
   const run1 = async f => {
     try { toast('Uploading slip…'); const sl = await slipToData(f), name = String(sl.name).slice(0, 100), at = Date.now(), b = db.batch(), bal = kind === 'balance';
-      b.set(db.collection('rentSlips').doc(bal ? id + '_bal' : id), { data: sl.data, type: sl.type, name, size: sl.size || 0, at, kind: bal ? 'balance' : 'advance' });
+      let slipDoc = { data: sl.data, type: sl.type, name, size: sl.size || 0, at, kind: bal ? 'balance' : 'advance' };
+      if (R.site.sheetOn && R.site.sheetUrl) {   // the booking already exists at this point, so try Drive first and skip storing the file in Firestore at all
+        try { const r = await sheetCall(R.site.sheetUrl, { action: 'uploadSlip', bookingId: id, kind: bal ? 'balance' : 'advance', data: sl.data.split(',').pop(), type: sl.type, name }, 30000);
+          if (r && r.ok) slipDoc = { driveId: r.driveId, url: r.url, type: sl.type, name, size: sl.size || 0, at, kind: bal ? 'balance' : 'advance' };
+        } catch (e) { /* fall back to storing the file itself below */ }
+      }
+      b.set(db.collection('rentSlips').doc(bal ? id + '_bal' : id), slipDoc);
       b.update(db.collection('rentBookings').doc(id), bal ? { balanceSlipAt: at, balanceSlipName: name } : { slipAt: at, slipName: name, paidClaim: true }); await b.commit();
       Object.assign(myDocs[id], bal ? { balanceSlipAt: at, balanceSlipName: name } : { slipAt: at, slipName: name, paidClaim: true }); renderMy(); toast('Slip attached – thank you!', 'ok');
       if (R.site.sheetOn && R.site.sheetUrl) sheetSend(R.site.sheetUrl, { action: 'rent', rentIds: [id], records: { [id]: flat(myDocs[id]) } });
