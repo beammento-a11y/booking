@@ -348,7 +348,7 @@ function startApp() {
   started = true;
   $('#authWrap').hidden = true; $('#boot').hidden = true; $('#app').hidden = false;
   $('#meBox').innerHTML = `<b>${esc(me.name || me.email)}</b><small>${me.role === 'super' ? 'Super admin' : 'Admin'} · ${esc(me.email || '')}</small>`;
-  renderNav(); subscribe(); updateNotifChip();
+  renderNav(); subscribe(); updateNotifChip(); if (typeof Notification !== 'undefined' && Notification.permission === 'granted') regNotifSW();
   if (!location.hash.startsWith('#/')) location.hash = '#/dashboard';
   route();
   setTimeout(computeStorage, 2500);
@@ -540,17 +540,21 @@ function updateNotifChip() {
   const el = $('#notifChip'); if (!el) return;
   if (typeof Notification === 'undefined') { el.innerHTML = ''; return; }
   if (Notification.permission === 'granted') el.innerHTML = `<span class="chip" title="Desktop notifications are on">🔔</span>`;
-  else if (Notification.permission === 'denied') el.innerHTML = `<span class="chip warn" title="Blocked in browser settings">🔕</span>`;
+  else if (Notification.permission === 'denied') el.innerHTML = `<button class="chip warn" data-act="notifEnable" style="border:none;cursor:pointer;font:inherit" title="Blocked in browser settings – tap for help">🔕 Blocked</button>`;
   else el.innerHTML = `<button class="chip" data-act="notifEnable" style="border:none;cursor:pointer;font:inherit" title="Turn on desktop notifications for new bookings/requests">🔔 Enable notifications</button>`;
 }
 // fires a desktop notification with the site logo – silently does nothing if the browser blocked/doesn't support it
 function notifyNew(title, body) {
   try {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-    const n = new Notification(title, { body, icon: 'logo.png', badge: 'logo.png' });
-    n.onclick = () => { window.focus(); n.close(); };
+    const opt = { body, icon: 'logo.png', badge: 'logo.png' };
+    try { const n = new Notification(title, opt); n.onclick = () => { window.focus(); n.close(); }; }
+    catch (e1) {   // Android / mobile Chrome: "new Notification()" is not allowed – use the service worker instead
+      if ('serviceWorker' in navigator) navigator.serviceWorker.ready.then(reg => reg.showNotification(title, opt)).catch(() => { });
+    }
   } catch (e) { /* never break the admin panel over a notification */ }
 }
+function regNotifSW() { try { if ('serviceWorker' in navigator && window.isSecureContext) return navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
 function storagePct() { return storageInfo ? storageInfo.used / storageInfo.limit : 0; }
 function updateChip() {
   const el = $('#topChip'); if (!storageInfo) { el.innerHTML = ''; return; }
@@ -1166,8 +1170,12 @@ const A = {
   closeSide() { $('#side').classList.remove('open'); $('#shade').classList.remove('open'); },
   logout() { logout(); },
   notifEnable() {
-    if (typeof Notification === 'undefined') { toast('Notifications are not supported in this browser', 'err'); return; }
-    Notification.requestPermission().then(() => { updateNotifChip(); if (Notification.permission === 'granted') notifyNew('Notifications are on', 'You’ll see a popup like this for new bookings and requests while this tab is open.'); });
+    if (typeof Notification === 'undefined') { toast('This browser does not support notifications (on iPhone: Share → Add to Home Screen first)', 'err'); return; }
+    if (!window.isSecureContext) { toast('Notifications need https:// (open the site through your real https link, not file:// or http://)', 'err'); return; }
+    if (Notification.permission === 'denied') { toast('Notifications are blocked. Click the 🔒 icon next to the address bar → Site settings → Notifications → Allow, then reload.', 'err'); return; }
+    regNotifSW();
+    const done = p => { updateNotifChip(); if (p === 'granted') notifyNew('Notifications are on', 'You’ll see a popup like this for new bookings and requests while this tab is open.'); else toast('Notifications not allowed – tap the 🔔 button again or allow them in the browser site settings', 'err'); };
+    try { const r = Notification.requestPermission(done); if (r && r.then) r.then(done); } catch (e) { toast('Could not ask for notification permission: ' + e.message, 'err'); }
   },
   pwd() {
     const m = modal(`<h2 class="mh">Change password</h2><p class="msub">Enter your current password and a new one.</p>
