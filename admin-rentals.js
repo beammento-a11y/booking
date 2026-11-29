@@ -30,10 +30,14 @@ async function rDownloadSlip(b, sl, tag) {
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 const rSlipId = (b, kind) => kind === 'balance' ? b.id + '_bal' : b.id;
-// download the slip to this device, THEN delete it from the database (frees the space). Nothing is deleted if the download fails.
+// Drive-hosted slips (sl.driveId set) are a small reference doc – nothing to download/clean up here, the file already
+// lives safely in Drive, so the reference is just left in place for later viewing. Only a legacy base64 slip (sl.data –
+// kept only when Drive wasn't reachable at upload time) is downloaded to this device THEN deleted from the database
+// (frees the space). Nothing is deleted if the download fails.
 async function rTakeSlip(b, kind) {
   const ref = db.collection('rentSlips').doc(rSlipId(b, kind)), snap = await ref.get(); if (!snap.exists) return false;
-  await rDownloadSlip(b, snap.data(), kind === 'balance' ? 'balance' : 'advance'); await new Promise(r => setTimeout(r, 800)); await ref.delete(); return true;
+  const sl = snap.data(); if (sl.driveId) return true;   // already safely archived in Drive – keep the reference doc
+  await rDownloadSlip(b, sl, kind === 'balance' ? 'balance' : 'advance'); await new Promise(r => setTimeout(r, 800)); await ref.delete(); return true;
 }
 const rWaTo = (b, text) => waLink(b.phone, text);
 /* proof of how a booking was cancelled: with or without a payment slip on file. Saved at cancellation time (customer: checked by the database rules); older bookings fall back to the slip flags. */
@@ -87,11 +91,11 @@ window.subscribe = function () {
   unsubs.push(db.collection('rentBookings').onSnapshot(s => {
     if (!rentFirst) s.docChanges().forEach(c => {
       if (c.doc.metadata.hasPendingWrites) return; const d = c.doc.data();
-      if (c.type === 'added') toast('🏛️ New rental booking: ' + d.spaceName + ' – ' + d.name + (d.slipAt ? ' (slip attached)' : ''), 'ok');
+      if (c.type === 'added') { toast('🏛️ New rental booking: ' + d.spaceName + ' – ' + d.name + (d.slipAt ? ' (slip attached)' : ''), 'ok'); notifyNew('New rental booking', d.spaceName + ' – ' + d.name); }
       else if (c.type === 'modified') { const o = rentBookings.find(x => x.id === c.doc.id);
-        if (o && o.refundStatus !== 'requested' && d.refundStatus === 'requested') toast('💸 Refund requested: ' + d.name + ' – ' + rs(d.refundAmount || 0), 'err');
-        else if (o && !o.slipAt && d.slipAt) toast('📎 Advance slip attached: ' + d.name, 'ok');
-        else if (o && !o.balanceSlipAt && d.balanceSlipAt) toast('📎 Balance slip attached: ' + d.name, 'ok'); }
+        if (o && o.refundStatus !== 'requested' && d.refundStatus === 'requested') { toast('💸 Refund requested: ' + d.name + ' – ' + rs(d.refundAmount || 0), 'err'); notifyNew('Refund requested', d.name + ' – ' + rs(d.refundAmount || 0)); }
+        else if (o && !o.slipAt && d.slipAt) { toast('📎 Advance slip attached: ' + d.name, 'ok'); notifyNew('Advance slip attached', d.name); }
+        else if (o && !o.balanceSlipAt && d.balanceSlipAt) { toast('📎 Balance slip attached: ' + d.name, 'ok'); notifyNew('Balance slip attached', d.name); } }
     });
     rentFirst = false; rentBookings = s.docs.map(d => ({ id: d.id, ...d.data() })); refresh();
   }, bad));
@@ -209,7 +213,9 @@ function rTermsHTML() {
     <h3 style="margin-top:18px">Advance payment & refunds</h3><p class="help" style="margin-bottom:10px">Customers see the bank details after pressing “Book”; the booking is placed only after they pay the advance and press “I made the advance payment”.</p>
     <div class="row2">${f('rtBank', 'Bank name', r.bankName || '')}${f('rtBranch', 'Branch', r.bankBranch || '')}</div><div class="row2">${f('rtAccName', 'Account name', r.bankAccName || '')}${f('rtAccNo', 'Account number', r.bankAccNo || '')}</div>
     ${f('rtPayNote', 'Payment note (optional)', r.payNote || '')}<div class="row2">${f('rtAdv', 'Advance %', r.advancePct != null ? r.advancePct : 50)}${f('rtRefDays', 'Refund period (days): booking must be confirmed, and then cancelled, within this many days', r.refundDays != null && r.refundDays !== '' ? r.refundDays : 7)}</div>${f('rtRefHrs', 'Refund paid within (hours) – shown to customers', r.refundHours != null ? r.refundHours : 48)}
-    <button class="btn btn-primary" data-act="rentSaveTerms">💾 Save</button></div>`;
+    <button class="btn btn-primary" data-act="rentSaveTerms">💾 Save</button></div>
+    <div class="card box"><h3>📁 Payment slip storage</h3><p class="help" style="margin-bottom:10px">New slips are uploaded straight to a Google Drive folder named “MentoBeam Payment Slips” (requires Google Sheet sync to be connected). If Drive isn't reachable at the moment a customer uploads, the slip is kept in the database as before and the booking is never blocked.</p>
+      <button class="btn btn-ghost btn-sm" data-act="migrateSlips">☁️ Migrate older slips still in the database to Drive</button><p class="help" style="margin-top:6px">Safe to run any time – only slips still awaiting your confirmation are touched; already-confirmed ones were already downloaded/removed as usual.</p></div>`;
 }
 
 /* ---------- editor ---------- */
@@ -365,11 +371,38 @@ A.rentBalance = d => {
 A.rentSlip = d => run(null, async () => {
   const b = rentBookings.find(x => x.id === d.id), kind = d.kind === 'balance' ? 'balance' : 'advance', snap = await db.collection('rentSlips').doc(rSlipId({ id: d.id }, kind)).get();
   if (!snap.exists) { toast('Slip not found (already removed)', 'err'); return; }
-  const sl = snap.data(), url = URL.createObjectURL(await rSlipBlob(sl)), pi = b ? payInfo(b) : { advance: 0, balance: 0 };
-  const m = modal(`<h2 class="mh">${kind === 'balance' ? 'Balance' : 'Advance'} payment slip</h2><p class="msub">${esc(b ? b.name : '')} · ${kind === 'balance' ? 'balance ' + rs(pi.balance) : 'advance ' + rs(b ? b.advanceDue : 0)} · ${esc(sl.name || '')}</p>
+  const sl = snap.data(), pi = b ? payInfo(b) : { advance: 0, balance: 0 };
+  const titleHtml = `<h2 class="mh">${kind === 'balance' ? 'Balance' : 'Advance'} payment slip</h2><p class="msub">${esc(b ? b.name : '')} · ${kind === 'balance' ? 'balance ' + rs(pi.balance) : 'advance ' + rs(b ? b.advanceDue : 0)} · ${esc(sl.name || '')}</p>`;
+  if (sl.driveId) {
+    // Drive-hosted: nothing to download here – view it in Drive, no local copy, no database cleanup needed on confirm.
+    modal(`${titleHtml}<iframe src="${sl.url}" style="width:100%;height:62vh;border:0;border-radius:10px;background:#fff" allow="autoplay"></iframe>
+      <p class="help" style="margin-top:10px">Stored in Google Drive – use ${kind === 'balance' ? '“Verify balance &amp; close”' : '“Confirm booking”'} to approve.</p>
+      <a class="btn btn-ghost btn-block" target="_blank" rel="noopener" href="${sl.url.replace('/preview', '/view')}">↗ Open in Google Drive</a>`, { wide: true });
+    return;
+  }
+  const url = URL.createObjectURL(await rSlipBlob(sl));
+  const m = modal(`${titleHtml}
     ${sl.type === 'application/pdf' ? `<object data="${url}" type="application/pdf" style="width:100%;height:60vh;border-radius:10px;background:#fff"><p class="help">Your browser cannot preview PDFs here – use “Download only”.</p></object>` : `<img src="${url}" alt="slip" style="max-width:100%;max-height:62vh;display:block;margin:auto;border-radius:10px"/>`}
     <p class="help" style="margin-top:10px">Use ${kind === 'balance' ? '“Verify balance &amp; close”' : '“Confirm booking”'} to approve – the slip is then downloaded and removed from the database automatically.</p><button class="btn btn-ghost btn-block" id="slDl">⬇ Download only (keep in database)</button>`, { wide: true, onClose: () => URL.revokeObjectURL(url) });
   m.$('#slDl').onclick = () => rDownloadSlip(b || { name: 'customer', date: '', id: d.id }, sl, kind);
+});
+// one-time (repeatable, safe) tool: moves any slip still stored as base64 in Firestore to Google Drive, the same way a
+// new upload does. Only touches slips that still exist here (already-confirmed ones were already downloaded/removed).
+A.migrateSlips = (d, el) => run(el, async () => {
+  if (!sheetCfg.on || !sheetCfg.url) { toast('Connect Google Sheet sync first (Admin → Google Sheet)', 'err'); return; }
+  const snap = await db.collection('rentSlips').limit(300).get();
+  const legacy = snap.docs.filter(doc => typeof doc.data().data === 'string');
+  if (!legacy.length) { toast('Nothing to migrate – every slip here is already Drive-hosted', 'ok'); return; }
+  let ok = 0, fail = 0;
+  for (const doc of legacy) {
+    const sl = doc.data(), kind = doc.id.endsWith('_bal') ? 'balance' : 'advance', bookingId = kind === 'balance' ? doc.id.slice(0, -4) : doc.id;
+    try {
+      const r = await sheetCall(sheetCfg.url, { action: 'uploadSlip', bookingId, kind, data: String(sl.data).split(',').pop(), type: sl.type, name: sl.name }, 30000);
+      if (r && r.ok) { await doc.ref.set({ driveId: r.driveId, url: r.url, type: sl.type, name: sl.name, size: sl.size || r.size || 0, at: sl.at || Date.now(), kind }); ok++; }
+      else fail++;
+    } catch (e) { fail++; }
+  }
+  toast(`Migrated ${ok} slip(s) to Drive${fail ? `, ${fail} could not be migrated (left as-is, nothing lost)` : ''}`, fail ? 'err' : 'ok');
 });
 A.rentDel = async d => {
   const b = rentBookings.find(x => x.id === d.id); if (!b) return;
