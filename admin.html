@@ -1,9 +1,6 @@
 <!doctype html>
 <html lang="en">
 <head>
-
- <meta property="og:type" content="website"> <meta property="og:site_name" content="MentoBeam"> <meta property="og:title" content="MentoBeam - Exams, Venue Hire & Training Spaces"> <meta property="og:description" content="Find your perfect venue and book online with MentoBeam."> <meta property="og:url" content="https://beammento-a11y.github.io/booking/"> <!-- Cloudinary Hosted Preview Image --> <meta property="og:image" content="https://res.cloudinary.com/kkgqtlai/image/upload/f_auto,q_auto/file_000000006a6c8211ba5674dfe1b61b01"> <meta property="og:image:secure_url" content="https://res.cloudinary.com/kkgqtlai/image/upload/f_auto,q_auto/file_000000006a6c8211ba5674dfe1b61b01"> <!-- Twitter / X Preview --> <meta name="twitter:card" content="summary_large_image"> <meta name="twitter:title" content="MentoBeam - Exams, Venue Hire & Training Spaces"> <meta name="twitter:description" content="Find your perfect venue and book online with MentoBeam."> <meta name="twitter:image" content="https://res.cloudinary.com/kkgqtlai/image/upload/f_auto,q_auto/file_000000006a6c8211ba5674dfe1b61b01">
- 
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <meta name="robots" content="noindex,nofollow"/>
@@ -176,6 +173,7 @@ tr:hover td{background:#fafbfd}
     <header class="top">
       <button class="burger" data-act="openSide" aria-label="Menu">☰</button>
       <h1 id="pageTitle">Dashboard</h1>
+      <span id="notifChip"></span>
       <span id="topChip"></span>
     </header>
     <div id="view"></div>
@@ -209,7 +207,7 @@ const NAV = [
 ];
 const view = $('#view');
 let me = null, user = null, dates = [], slots = [], bookings = [], unsubs = [];
-let current = 'dashboard', activePanel = null, storageInfo = null;
+let current = 'dashboard', activePanel = null, storageInfo = null, cleanupStatus = null;
 let setupReady = Promise.resolve(), settingUp = false, setupDone = false, authNotice = '', started = false;
 
 const can = p => !!me && (me.role === 'super' || (me.perms && me.perms[p] === true));
@@ -351,7 +349,7 @@ function startApp() {
   started = true;
   $('#authWrap').hidden = true; $('#boot').hidden = true; $('#app').hidden = false;
   $('#meBox').innerHTML = `<b>${esc(me.name || me.email)}</b><small>${me.role === 'super' ? 'Super admin' : 'Admin'} · ${esc(me.email || '')}</small>`;
-  renderNav(); subscribe();
+  renderNav(); subscribe(); updateNotifChip();
   if (!location.hash.startsWith('#/')) location.hash = '#/dashboard';
   route();
   setTimeout(computeStorage, 2500);
@@ -371,15 +369,23 @@ function subscribe() {
   const bad = e => toast('Live data error: ' + errMsg(e), 'err');
   unsubs.push(db.collection('examDates').orderBy('date').onSnapshot(s => { dates = s.docs.map(d => ({ id: d.id, ...d.data() })); _repLoad |= 1; repeatKick(); refresh(); }, bad));
   unsubs.push(db.collection('slots').onSnapshot(s => { slots = s.docs.map(d => ({ id: d.id, ...d.data() })); _repLoad |= 2; repeatKick(); refresh(); }, bad));
-  unsubs.push(db.collection('bookings').onSnapshot(s => { bookings = s.docs.map(d => ({ id: d.id, ...d.data() })); refresh(); }, bad));
+  let _bkFirst = true;
+  unsubs.push(db.collection('bookings').onSnapshot(s => {
+    bookings = s.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (_bkFirst) _bkFirst = false;
+    else s.docChanges().filter(c => c.type === 'added').forEach(c => { const b = c.doc.data(); notifyNew('New exam registration', (b.name || 'Someone') + ' – ' + fmtDate(b.date, true) + (b.time ? ' ' + fmtTime(b.time) : '')); });
+    refresh();
+  }, bad));
   // kept live (not just when the "Website Content" tab is open) so the exam price is always available – e.g. for the Income report
   unsubs.push(db.collection('settings').doc('site').onSnapshot(s => { siteData = s.exists ? s.data() : {}; refresh(); }, bad));
+  if (can('storage')) unsubs.push(db.collection('settings').doc('cleanupStatus').onSnapshot(s => { cleanupStatus = s.exists ? s.data() : null; if (current === 'storage') views.storage.refresh(); }, () => { }));
   setTimeout(bookingPrune, 8000);
 }
-// keep the database small: exam dates/slots/registrations, mock-test slots/requests, and rental bookings
-// from more than 30 days ago are removed automatically (same idea as the error-log auto-delete).
-// This never touches the Google Sheet – the sheet keeps whatever was last synced, and a deleted record
-// is never sent to it again (nothing here calls sheetQueue / sheetSend).
+// keep the database small: exam dates/slots/registrations and rental bookings from more than 30 days ago
+// are removed automatically (same idea as the error-log auto-delete) – but ONLY after a verified sync to the
+// Google Sheet (a real response from the Apps Script, not the fire-and-forget queue). If the sheet can't be
+// reached or sync isn't turned on, those records are left in place rather than risk losing them unarchived.
+// Mock-test records have no Google Sheet of their own yet, so they are never auto-deleted (see System Health).
 async function bookingPrune() {
   if (!can('storage')) return;
   try {
@@ -392,20 +398,35 @@ async function bookingPrune() {
       db.collection('mockBookings').where('date', '<', cutoff).limit(300).get(),
       db.collection('rentBookings').where('date', '<', cutoff).limit(300).get()
     ]);
-    const ops = [
-      ...oldBookings.docs.map(d => ({ t: 'del', ref: d.ref })),
-      ...oldSlots.docs.map(d => ({ t: 'del', ref: d.ref })),
-      ...oldDates.docs.map(d => ({ t: 'del', ref: d.ref })),
-      ...oldMockBookings.docs.map(d => ({ t: 'del', ref: d.ref })),
-      ...oldMockSlots.docs.map(d => ({ t: 'del', ref: d.ref })),
-      ...oldRent.docs.reduce((acc, d) => acc.concat([
-        { t: 'del', ref: d.ref },
-        { t: 'del', ref: db.collection('rentSlips').doc(d.id) },
-        { t: 'del', ref: db.collection('rentSlips').doc(d.id + '_bal') }
-      ]), [])
-    ];
+    const dIds = oldDates.docs.map(d => d.id), bIds = oldBookings.docs.map(d => d.id), rIds = oldRent.docs.map(d => d.id);
+    const sheetOn = sheetCfg.on && sheetCfg.url;
+
+    // 1) exam dates/slots/registrations – verified via the real 'sync' response (sheetCall, not sheetSend)
+    let examOk = !(dIds.length || bIds.length), examErr = null;
+    if (!examOk) {
+      if (!sheetOn) examErr = 'Google Sheet sync is off, so these could not be archive-verified – left in place';
+      else { try { const r = await sheetCall(sheetCfg.url, { action: 'sync', dateIds: dIds, bookingIds: bIds, token: await sheetTok(), ...sheetRecs(bIds, dIds, []) }, 60000); examOk = !!(r && r.ok); if (!examOk) examErr = (r && r.error) || 'Sheet did not confirm the sync'; } catch (e) { examErr = errMsg(e); } }
+    }
+    // 2) rental bookings – verified via the real 'rent' response (rentals module may not be loaded in every deployment)
+    let rentOk = !rIds.length, rentErr = null;
+    if (!rentOk) {
+      if (typeof rentBookings === 'undefined' || typeof flatRent === 'undefined') { rentOk = false; rentErr = 'Rentals module not loaded – left in place'; }
+      else if (!sheetOn) rentErr = 'Google Sheet sync is off, so these could not be archive-verified – left in place';
+      else { try { const r = await sheetCall(sheetCfg.url, { action: 'rent', rentIds: rIds, token: await sheetTok(), records: Object.fromEntries(rIds.map(id => [id, flatRent(rentBookings.find(x => x.id === id))])) }, 60000); rentOk = !!(r && r.ok); if (!rentOk) rentErr = (r && r.error) || 'Sheet did not confirm the sync'; } catch (e) { rentErr = errMsg(e); } }
+    }
+
+    const ops = [];
+    if (examOk) ops.push(...oldBookings.docs.map(d => ({ t: 'del', ref: d.ref })), ...oldSlots.docs.map(d => ({ t: 'del', ref: d.ref })), ...oldDates.docs.map(d => ({ t: 'del', ref: d.ref })));
+    if (rentOk) ops.push(...oldRent.docs.reduce((acc, d) => acc.concat([{ t: 'del', ref: d.ref }, { t: 'del', ref: db.collection('rentSlips').doc(d.id) }, { t: 'del', ref: db.collection('rentSlips').doc(d.id + '_bal') }]), []));
     if (ops.length) await commitOps(ops);
-  } catch (e) { /* best-effort background cleanup – never interrupts the admin */ }
+
+    const counts = { dates: examOk ? oldDates.size : 0, slots: examOk ? oldSlots.size : 0, bookings: examOk ? oldBookings.size : 0, rentBookings: rentOk ? oldRent.size : 0 };
+    const pending = { exam: examOk ? 0 : (dIds.length + bIds.length), rent: rentOk ? 0 : rIds.length, mock: oldMockSlots.size + oldMockBookings.size };
+    await db.collection('settings').doc('cleanupStatus').set({ lastRun: Date.now(), ok: true, counts, pending, examErr: examOk ? null : examErr, rentErr: rentOk ? null : rentErr, error: null }, { merge: true });
+  } catch (e) {
+    // best-effort background cleanup – a failure here never interrupts the admin; just record it for the System Health panel
+    try { await db.collection('settings').doc('cleanupStatus').set({ lastRun: Date.now(), ok: false, error: errMsg(e) }, { merge: true }); } catch (e2) { /* ignore */ }
+  }
 }
 /* ---------- WEEKLY REPEAT (only for exam dates where the admin pressed "Repeat every week") ----------
    Each repeating date keeps the next 8 weeks of exam days ready (same weekday, same time slots, seats reset to 0).
@@ -515,6 +536,22 @@ async function computeStorage() {
   updateChip();
   if (current === 'storage' || current === 'dashboard') views[current].refresh && views[current].refresh();
 }
+/* ---------- DESKTOP NOTIFICATIONS (like WhatsApp Web – only while this tab is open) ---------- */
+function updateNotifChip() {
+  const el = $('#notifChip'); if (!el) return;
+  if (typeof Notification === 'undefined') { el.innerHTML = ''; return; }
+  if (Notification.permission === 'granted') el.innerHTML = `<span class="chip" title="Desktop notifications are on">🔔</span>`;
+  else if (Notification.permission === 'denied') el.innerHTML = `<span class="chip warn" title="Blocked in browser settings">🔕</span>`;
+  else el.innerHTML = `<button class="chip" data-act="notifEnable" style="border:none;cursor:pointer;font:inherit" title="Turn on desktop notifications for new bookings/requests">🔔 Enable notifications</button>`;
+}
+// fires a desktop notification with the site logo – silently does nothing if the browser blocked/doesn't support it
+function notifyNew(title, body) {
+  try {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const n = new Notification(title, { body, icon: 'logo.png', badge: 'logo.png' });
+    n.onclick = () => { window.focus(); n.close(); };
+  } catch (e) { /* never break the admin panel over a notification */ }
+}
 function storagePct() { return storageInfo ? storageInfo.used / storageInfo.limit : 0; }
 function updateChip() {
   const el = $('#topChip'); if (!storageInfo) { el.innerHTML = ''; return; }
@@ -526,6 +563,32 @@ function storageBanner() {
   return p >= .95
     ? `<div class="banner crit">🚨 Storage almost FULL (${(p * 100).toFixed(0)}%). Delete old months now in the Storage page, otherwise new bookings may fail.</div>`
     : `<div class="banner warn">⚠️ Storage is ${(p * 100).toFixed(0)}% full. Please delete old months soon (Storage page).</div>`;
+}
+
+/* ---------- SYSTEM HEALTH (Storage page): sheet sync, auto-cleanup, error log – monitoring only, nothing here changes data ---------- */
+const hWhen = t => t ? new Date(t).toLocaleString('en-GB', { timeZone: 'Asia/Colombo', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '–';
+function sheetQueuedCount() { try { return (JSON.parse(localStorage.getItem('mb_sheet_q') || '[]')).length; } catch (e) { return 0; } }
+function healthCardHTML() {
+  if (!can('storage')) return '';
+  const qPending = sheetQueuedCount();
+  const sheetRow = !sheetCfg.on
+    ? `<div class="part"><b>Off</b><span>Google Sheet sync</span></div>`
+    : `<div class="part"><b>${qPending ? '⚠ ' + qPending + ' waiting' : '✓ On'}</b><span>Google Sheet sync${qPending ? ' (network issue – will retry)' : ''}</span></div>`;
+  const cs = cleanupStatus, pend = (cs && cs.pending) || {};
+  const cleanupRow = !cs
+    ? `<div class="part"><b>–</b><span>Auto-cleanup (30 days) – not run yet this session</span></div>`
+    : cs.ok
+      ? `<div class="part"><b>✓ ${hWhen(cs.lastRun)}</b><span>Auto-cleanup – archive-verified &amp; removed ${Object.values(cs.counts || {}).reduce((a, b) => a + b, 0)} old record(s)</span></div>`
+      : `<div class="part"><b>⚠ ${hWhen(cs.lastRun)}</b><span>Auto-cleanup failed: ${esc(cs.error || 'unknown error')}</span></div>`;
+  const pendingRows = cs && cs.ok ? [
+    pend.exam ? `<div class="part"><b>⏳ ${pend.exam}</b><span>Old exam record(s) waiting – ${esc(cs.examErr || '')}</span></div>` : '',
+    pend.rent ? `<div class="part"><b>⏳ ${pend.rent}</b><span>Old rental record(s) waiting – ${esc(cs.rentErr || '')}</span></div>` : '',
+    pend.mock ? `<div class="part"><b>ℹ ${pend.mock}</b><span>Old mock-test record(s) – kept (no Sheet for these yet; use Mock Tests → "Download CSV &amp; delete" to archive manually)</span></div>` : ''
+  ].join('') : '';
+  const errCount = (typeof errLogs !== 'undefined' ? errLogs : []).filter(x => x.at > Date.now() - 7 * 864e5).length;
+  const errRow = `<div class="part"><b>${errCount}</b><span>System errors (last 7 days)</span></div>`;
+  return `<div class="card box"><h3>⚙️ System health</h3><div class="parts">${sheetRow}${cleanupRow}${pendingRows}${errRow}</div>
+    <p class="help" style="margin-top:8px">Monitoring only – nothing on this page deletes or changes data. Auto-cleanup runs in the background when an admin with the Storage permission opens the panel, and only deletes a record once the Google Sheet has confirmed it has it.</p></div>`;
 }
 
 /* ====================== VIEWS ====================== */
@@ -923,6 +986,7 @@ views.storage = {
     const si = storageInfo, p = storagePct(), cls = p >= .95 ? 'crit' : p >= .8 ? 'warn' : '';
     const tg = stMonth ? cleanupTargets() : { ds: [], sl: [], bk: [], rb: [] };
     box.innerHTML = `${storageBanner()}
+      ${healthCardHTML()}
       <div class="card box"><h3>Database storage</h3>
         ${si ? `<div style="display:flex;justify-content:space-between;font-weight:700;margin-bottom:8px"><span>${fmtBytes(si.used)} used</span><span class="muted">of ${fmtBytes(si.limit)} (${(p * 100).toFixed(p < .1 ? 2 : 1)}%)</span></div>
         <div class="sbar"><i class="${cls}" style="width:${Math.max(1, Math.min(100, p * 100))}%"></i></div>
@@ -1102,6 +1166,10 @@ const A = {
   openSide() { $('#side').classList.add('open'); $('#shade').classList.add('open'); },
   closeSide() { $('#side').classList.remove('open'); $('#shade').classList.remove('open'); },
   logout() { logout(); },
+  notifEnable() {
+    if (typeof Notification === 'undefined') { toast('Notifications are not supported in this browser', 'err'); return; }
+    Notification.requestPermission().then(() => { updateNotifChip(); if (Notification.permission === 'granted') notifyNew('Notifications are on', 'You’ll see a popup like this for new bookings and requests while this tab is open.'); });
+  },
   pwd() {
     const m = modal(`<h2 class="mh">Change password</h2><p class="msub">Enter your current password and a new one.</p>
       <div class="field"><label>Current password</label><input id="cpOld" type="password" autocomplete="current-password"/></div>
