@@ -12,7 +12,7 @@ window.subscribe = function () {
     if (!errFirst) s.docChanges().forEach(c => {
       if (c.type !== 'added' || c.doc.metadata.hasPendingWrites) return;
       const d = c.doc.data(); toast('🐞 New system error on ' + (d.page || 'site'), 'err');
-      try { if ('Notification' in window && Notification.permission === 'granted') new Notification('MentoBeam – new error', { body: (d.page || '') + ': ' + String(d.msg || '').slice(0, 100) }); } catch (e) { /* ignore */ }
+      try { notifyNew('MentoBeam – new error', (d.page || '') + ': ' + String(d.msg || '').slice(0, 100)); } catch (e) { /* ignore */ }
     });
     errFirst = false; errLogs = s.docs.map(d => ({ id: d.id, ...d.data() })); errBadge(); refresh();
   }, () => { }));
@@ -58,5 +58,5 @@ C.errFilter = el => { errFilter = el.value; views.errors.paint(); };
 A.errRead = d => run(null, () => db.collection('errorLogs').doc(d.id).update({ read: true }));
 A.errDel = d => run(null, () => db.collection('errorLogs').doc(d.id).delete());
 A.errReadAll = () => run(null, () => commitOps(errLogs.filter(x => !x.read).map(x => ({ t: 'upd', ref: db.collection('errorLogs').doc(x.id), data: { read: true } }))));
-A.errAlerts = () => { if (!('Notification' in window)) { toast('This browser has no notifications', 'err'); return; } Notification.requestPermission().then(p => toast(p === 'granted' ? 'Desktop alerts on (while this tab is open)' : 'Alerts blocked', p === 'granted' ? 'ok' : 'err')); };
+A.errAlerts = () => { if (!('Notification' in window)) { toast('This browser has no notifications', 'err'); return; } A.notifEnable(); };
 A.errClear = async () => { if (!errLogs.length) return; if (!await confirmBox('Delete all ' + errLogs.length + ' logged errors?', { okText: 'Delete all', danger: true })) return; run(null, () => commitOps(errLogs.map(x => ({ t: 'del', ref: db.collection('errorLogs').doc(x.id) })))); };
