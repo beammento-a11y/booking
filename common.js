@@ -13,14 +13,16 @@ const firebaseConfig = {
 
 /* ============================================================ */
 
-/* Optional: Firebase App Check (reCAPTCHA v3) – paste the site key here AFTER registering the app in Firebase Console -> App Check. */
+/* Optional: Firebase App Check – paste the site key here AFTER registering the app in Firebase Console -> App Check.
+   Classic reCAPTCHA v3 is no longer offered for new App Check registrations, so this uses Google Cloud's current
+   free provider, "Fraud Defense" (reCAPTCHA Enterprise) – free up to 10,000 checks/month, no billing account needed. */
 const APPCHECK_SITE_KEY = '6LdRGTguAAAAAJw_ykfS6XJV47XFd4in_net-6rU';
 
 const CONFIGURED = !String(firebaseConfig.apiKey).startsWith('PASTE');
 let db = null, auth = null;
 if (CONFIGURED) {
   firebase.initializeApp(firebaseConfig);
-  if (APPCHECK_SITE_KEY && firebase.appCheck) { try { firebase.appCheck().activate(APPCHECK_SITE_KEY, true); } catch (e) { /* ignore */ } }
+  if (APPCHECK_SITE_KEY && firebase.appCheck) { try { firebase.appCheck().activate(new firebase.appCheck.ReCaptchaEnterpriseProvider(APPCHECK_SITE_KEY), true); } catch (e) { /* ignore */ } }
   db = firebase.firestore();
   if (firebase.auth) auth = firebase.auth();
 }
