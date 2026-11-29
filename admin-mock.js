@@ -40,7 +40,7 @@ window.subscribe = function () {
   unsubs.push(db.collection('settings').doc('mock').onSnapshot(s => { mkCfg = s.exists ? s.data() : {}; refresh(); }, bad));
   unsubs.push(db.collection('mockSlots').onSnapshot(s => { mkSlots = s.docs.map(d => ({ id: d.id, ...d.data() })); refresh(); }, bad));
   unsubs.push(db.collection('mockBookings').onSnapshot(s => {
-    if (!mkFirst) s.docChanges().forEach(c => { if (c.type === 'added' && c.doc.data().status === 'pending') toast('📝 New mock test request from ' + c.doc.data().name, 'ok'); });
+    if (!mkFirst) s.docChanges().forEach(c => { if (c.type === 'added' && c.doc.data().status === 'pending') { toast('📝 New mock test request from ' + c.doc.data().name, 'ok'); notifyNew('New mock test request', c.doc.data().name + ' – ' + fmtDate(c.doc.data().date, true)); } });
     mkFirst = false; mkBookings = s.docs.map(d => ({ id: d.id, ...d.data() })); mkBkReady = true; refresh(); mkSyncAvail();
   }, bad));
   /* public copy of the APPROVED mock test times (no names / codes) – students use it to hide taken times on dates without time slots */
@@ -172,7 +172,9 @@ function mkSettingsHTML() {
     ${ta('mkWaA', 'Message when APPROVED', c.waApproved, '', 170)}
     ${ta('mkWaX', 'Extra lines for the approved message (goes into {note}; you can change it for each student when approving)', c.waExtras, 'e.g. venue / online link, what to bring, payment details…', 90)}
     ${ta('mkWaR', 'Message when REJECTED', c.waRejected, '', 130)}
-    <button class="btn btn-primary" data-act="mkSave">💾 Save settings</button></div>`;
+    <button class="btn btn-primary" data-act="mkSave">💾 Save settings</button></div>
+    <div class="card box"><h3>📦 Old mock-test records</h3><p class="help" style="margin-bottom:10px">There is no Google Sheet for mock tests (only exams and rentals have one), so these are never auto-deleted. Use this any time to download a CSV backup of everything 30+ days old, then remove it from the database to keep things tidy. The CSV only downloads to this device — keep it somewhere safe.</p>
+      <button class="btn btn-ghost btn-sm" data-act="mkArchive">⬇ Download CSV &amp; delete records older than 30 days</button></div>`;
 }
 A.mkTab = d => { mkTab = d.t; views.mock.paint(); };
 A.mkSave = (d, btn) => run(btn, async () => {
@@ -183,6 +185,25 @@ A.mkSave = (d, btn) => run(btn, async () => {
     freeOn: v('mkFree') === '1', openTime: op, closeTime: cl, duration: dn >= 15 && dn <= 480 ? dn : 60, price: Number.isFinite(pr) && pr >= 0 ? pr : 0,
     intro: v('mkIntro').trim(), instructions: v('mkIns').trim(), terms: v('mkTerms').trim(), waApproved: v('mkWaA').trim(), waExtras: v('mkWaX').trim(), waRejected: v('mkWaR').trim(), updatedAt: Date.now() };
   await db.collection('settings').doc('mock').set(data, { merge: true }); mkCfg = Object.assign({}, mkCfg, data); toast('Saved', 'ok');
+});
+// no Google Sheet exists for mock tests, so this is the free-plan stand-in for "archive, then delete": download a CSV
+// backup of everything 30+ days old first, and only delete once that download has actually started.
+A.mkArchive = (d, el) => run(el, async () => {
+  const cutoff = addDays(todayStr(), -30);
+  const [oldSlots, oldBk] = await Promise.all([
+    db.collection('mockSlots').where('date', '<', cutoff).limit(300).get(),
+    db.collection('mockBookings').where('date', '<', cutoff).limit(300).get()
+  ]);
+  if (!oldBk.size && !oldSlots.size) { toast('Nothing older than 30 days to archive', 'ok'); return; }
+  const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const rows = [['Code', 'Name', 'Email', 'Phone', 'Date', 'Time', 'End time', 'Duration (min)', 'Status', 'Price (Rs)', 'Attended', 'Requested', 'Decided', 'Notes']];
+  oldBk.docs.forEach(doc => { const b = doc.data(); rows.push([doc.id, b.name, b.email, b.phone, b.date, b.time, b.endTime, b.duration, b.status, b.price || 0, b.attended === true ? 'Present' : b.attended === false ? 'Absent' : '', b.createdAt ? new Date(b.createdAt).toISOString() : '', b.decidedAt ? new Date(b.decidedAt).toISOString() : '', b.notes || '']); });
+  const blob = new Blob(['\ufeff' + rows.map(r => r.map(q).join(',')).join('\n')], { type: 'text/csv' }), a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'mock_test_archive_' + todayStr() + '.csv'; document.body.appendChild(a); a.click(); a.remove();
+  await new Promise(r => setTimeout(r, 600));                     // give the browser a moment to actually start the download before we delete anything
+  URL.revokeObjectURL(a.href);
+  await commitOps([...oldBk.docs.map(doc => ({ t: 'del', ref: doc.ref })), ...oldSlots.docs.map(doc => ({ t: 'del', ref: doc.ref }))]);
+  toast(`Downloaded CSV and removed ${oldBk.size} request(s) + ${oldSlots.size} slot(s)`, 'ok');
 });
 
 /* ---------- approve / reject ---------- */
