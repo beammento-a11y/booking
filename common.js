@@ -13,6 +13,7 @@ const firebaseConfig = {
 
 /* ============================================================ */
 
+
 const CONFIGURED = !String(firebaseConfig.apiKey).startsWith('PASTE');
 let db = null, auth = null;
 if (CONFIGURED) {
