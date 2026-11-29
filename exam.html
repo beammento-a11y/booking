@@ -520,6 +520,17 @@ function mockFreeTimes(date) {
   for (let m = open; m + dur <= close; m += 30) { if (ts(date, mkStr(m)) <= now) continue; if (busy.some(b => m < b[1] && m + dur > b[0])) continue; out.push(mkStr(m)); }
   return out;
 }
+/* daily repeating time slots (set by the admin in settings/mock → daily: { '0900-1000': true }): shown on every date that has no admin-made slot,
+   minus times that overlap a simulation exam (or the whole day, if the admin chose so), approved mock tests and times already past. Items look like '09:00-10:00'. */
+const mockDailyList = () => Object.keys(mock.daily || {}).filter(k => /^\d{4}-\d{4}$/.test(k) && mock.daily[k]).sort().map(k => k.slice(0, 2) + ':' + k.slice(2, 4) + '-' + k.slice(5, 7) + ':' + k.slice(7, 9));
+function mockDailyTimes(date) {
+  const list = mockDailyList(); if (!date || !list.length) return [];
+  const ex = slots.filter(x => x.date === date); if (ex.length && mock.dailyEx === 'day') return [];
+  const busy = [], now = Date.now();
+  Object.keys(mockAvailIv || {}).forEach(k => { if ((mockAvailIv[k] || 0) > 0 && /^\d{4}-\d{4}$/.test(k)) busy.push([mkHM(k.slice(0, 4)), mkHM(k.slice(5))]); });
+  ex.forEach(x => busy.push([mkMin(x.time), mkMin(x.endTime || addMinutes(x.time, 120))]));
+  return list.filter(k => { const a = mkMin(k.slice(0, 5)), b = mkMin(k.slice(6)); return ts(date, k.slice(0, 5)) > now && !busy.some(z => a < z[1] && b > z[0]); });
+}
 function watchMockAvail(date) {
   if (mockAvailFor === date) return; if (mockAvailOff) { mockAvailOff(); mockAvailOff = null; } mockAvailFor = date; mockAvailIv = {}; if (!date) return;
   mockAvailOff = db.collection('mockAvail').doc(date).onSnapshot(sn => { if (mockAvailFor !== date) return; mockAvailIv = sn.exists ? (sn.data().iv || {}) : {}; if (mockModal) mockRenderInfo(); }, () => { /* keep what we have */ });
@@ -529,18 +540,18 @@ function mockRenderInfo() {
   const box = mockModal && mockModal.$('#mkInfo'); if (!box) return;
   const now = Date.now(), maxD = dstr(new Date(now + (Number(mock.maxDays) || 60) * 86400000));
   const openDates = [...new Set(mockSlots.filter(s => s.date <= maxD && slotStatus(s, null, now) === 'open').map(s => s.date))].sort().slice(0, 14);
-  const freeOn = mock.freeOn !== false;
+  const useDaily = mockDailyList().length > 0, freeOn = mock.freeOn !== false || useDaily, pf = useDaily ? 'daily:' : 'free:';
   const chips = openDates.length ? `<h5>Dates with mock test time slots</h5>${openDates.map(d => `<button type="button" class="mk-chip mk-pick ${d === mockDate ? 'on' : ''}" data-d="${d}">${fmtDate(d, true)}</button>`).join('')}` : (freeOn ? '' : '<p class="help">No mock test time slots are open right now. Please check again soon.</p>');
   let body = '';
   watchMockAvail(mockDate);
   if (!mockDate) body = openDates.length ? '<p class="help" style="margin-top:8px">Pick a date above (or use the calendar below) to see the available times.</p>' : (freeOn ? '<p class="help">Pick a date to see the available times.</p>' : '');
   else {
-    const ex = slots.filter(s => s.date === mockDate).sort((a, b) => a.time.localeCompare(b.time)), sl = mockSlotsOf(mockDate), free = sl.length ? [] : mockFreeTimes(mockDate);
-    if (mockSel && String(mockSel).startsWith('free:') ? !free.includes(String(mockSel).slice(5)) : (mockSel && !sl.some(s => s.id === mockSel && slotStatus(s, null, now) === 'open'))) mockSel = null;
+    const ex = slots.filter(s => s.date === mockDate).sort((a, b) => a.time.localeCompare(b.time)), sl = mockSlotsOf(mockDate), free = sl.length ? [] : (useDaily ? mockDailyTimes(mockDate) : mockFreeTimes(mockDate));
+    if (mockSel && /^(free|daily):/.test(mockSel) ? !free.includes(String(mockSel).replace(/^(free|daily):/, '')) : (mockSel && !sl.some(s => s.id === mockSel && slotStatus(s, null, now) === 'open'))) mockSel = null;
     body = `<h5>📅 ${fmtDate(mockDate)}</h5>
       <h5>Simulation exams on this day</h5>${ex.length ? ex.map(s => { const d = dates.find(x => x.id === s.dateId); return `<span class="mk-chip ex">${esc((d && d.title) || 'PTE Simulation Exam')} · ${mkRange(s.time, s.endTime || addMinutes(s.time, 120))}</span>`; }).join('') : '<span class="muted" style="font-size:13px">No simulation exam on this day</span>'}
       <h5>${sl.length || !freeOn ? 'Mock test time slots' : 'Available times'}</h5>
-      ${!sl.length && freeOn ? (free.length ? free.map(t => `<div class="so ${mockSel === 'free:' + t ? 'sel' : ''}" data-id="free:${t}" data-can="1"><span class="dot"></span><span class="t">${mkRange(t, addMinutes(t, mockDur()))}</span><span class="s" style="color:var(--ok)">Available</span></div>`).join('') : '<div class="empty" style="padding:14px">No available times on this day. Please choose another date.</div>')
+      ${!sl.length && freeOn ? (free.length ? free.map(t => `<div class="so ${mockSel === pf + t ? 'sel' : ''}" data-id="${pf}${t}" data-can="1"><span class="dot"></span><span class="t">${useDaily ? mkRange(t.slice(0, 5), t.slice(6)) : mkRange(t, addMinutes(t, mockDur()))}</span><span class="s" style="color:var(--ok)">Available</span></div>`).join('') : '<div class="empty" style="padding:14px">No available times on this day. Please choose another date.</div>')
       : sl.length ? sl.map(s => {
         const stt = slotStatus(s, null, now), si = seatInfo(s), can = stt === 'open';
         const label = stt === 'full' ? 'Full' : stt === 'started' ? 'Started' : si.text;
@@ -589,14 +600,15 @@ async function submitMock() {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { err.textContent = 'Please enter a valid email.'; return; }
   if (!/^[+\d][\d\s\-]{6,18}$/.test(phone)) { err.textContent = 'Please enter a valid phone number.'; return; }
   if (!mockDate) { err.textContent = 'Please choose a date.'; return; }
-  const isFree = String(mockSel || '').startsWith('free:'), ft = isFree ? String(mockSel).slice(5) : '';
+  const isDaily = String(mockSel || '').startsWith('daily:'), dk = isDaily ? String(mockSel).slice(6) : '';
+  const isFree = String(mockSel || '').startsWith('free:') || isDaily, ft = isDaily ? dk.slice(0, 5) : (isFree ? String(mockSel).slice(5) : '');   // isFree = "no admin-made slot"; ft = start time
   const s = isFree ? null : mockSlots.find(x => x.id === mockSel);
   if (!s && !isFree) { err.textContent = mockSlotsOf(mockDate).length || mock.freeOn === false ? 'Please choose one of the time slots.' : 'Please choose one of the available times.'; return; }
-  if (isFree && !mockFreeTimes(mockDate).includes(ft)) { err.textContent = 'That time is no longer available. Please choose another one.'; mockSel = null; mockRenderInfo(); return; }
+  if (isFree && (isDaily ? !mockDailyTimes(mockDate).includes(dk) : !mockFreeTimes(mockDate).includes(ft))) { err.textContent = 'That time is no longer available. Please choose another one.'; mockSel = null; mockRenderInfo(); return; }
   if (!m.$('#mAgree').checked) { err.textContent = 'Please tick “I agree” to send your request.'; return; }
   if (Object.values(mockDocs).some(b => b && ['pending', 'approved'].includes(b.status) && (isFree ? (!b.slotId && b.date === mockDate && b.time === ft) : b.slotId === s.id))) { err.textContent = 'You already requested this time slot on this device.'; return; }
   const btn = m.$('#mkBtn'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Sending...';
-  const dur = isFree ? mockDur() : (Math.max(15, mkMin(s.endTime) - mkMin(s.time)) || 60);
+  const dur = isDaily ? (mkMin(dk.slice(6)) - mkMin(dk.slice(0, 5))) : isFree ? mockDur() : (Math.max(15, mkMin(s.endTime) - mkMin(s.time)) || 60);
   const mkPrice = Number(mock.price) > 0 ? Number(mock.price) : 0;
   const data = isFree ? { name, email, phone, date: mockDate, time: ft, endTime: addMinutes(ft, dur), duration: dur, notes: note.slice(0, 300), status: 'pending', createdAt: Date.now(), price: mkPrice }
     : { slotId: s.id, name, email, phone, date: s.date, time: s.time, endTime: s.endTime, duration: dur, notes: note.slice(0, 300), status: 'pending', createdAt: Date.now(), price: mkPrice };
