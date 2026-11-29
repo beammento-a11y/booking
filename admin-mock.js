@@ -105,13 +105,19 @@ function mkListHTML() {
 function mkSlotsHTML() {
   const today = todayStr(), up = mkSlots.filter(s => s.date >= today).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)), past = mkSlots.length - up.length;
   const byDate = {}; up.forEach(s => (byDate[s.date] = byDate[s.date] || []).push(s));
+  const dailyKeys = Object.keys(mkC().daily || {}).filter(k => /^\d{4}-\d{4}$/.test(k) && mkC().daily[k]).sort();
   return `<div class="card box"><h3>Add a mock test time slot</h3>
     <p class="help" style="margin-bottom:10px"><b>Time slots are optional.</b> On a date that has slots, students can only pick those slots. On a date with NO slots, students see the available times of the system (set in “Instructions, terms &amp; WhatsApp”), without the times of approved mock tests and simulation exams. Add as many slots as you need for a date (press “Add slot” again for the next one). Seats are optional too – leave empty for unlimited seats. A seat is held as soon as a student sends a request and is given back if the request is rejected or cancelled.</p>
-    <div class="fr"><div class="field"><label>Date</label><input id="msDate" type="date" min="${today}" value="${esc(mkLastDate)}"/></div>
+    <div class="fr"><div class="field"><label>Date <span class="muted" style="font-weight:500">(empty = every day)</span></label><input id="msDate" type="date" min="${today}" value="${esc(mkLastDate)}"/></div>
       <div class="field"><label>Start time</label><input id="msStart" type="time"/></div>
       <div class="field"><label>End time</label><input id="msEnd" type="time"/></div>
       <div class="field"><label>Seats (optional)</label><input id="msCap" type="number" min="1" placeholder="No limit"/></div>
       <button class="btn btn-primary" data-act="mkSlotAdd">＋ Add slot</button></div></div>
+    <div class="card box"><h3>🔁 Daily repeating time slots</h3>
+    <p class="help" style="margin-bottom:10px">These times repeat <b>every day</b> automatically – no date needed. To add one, leave the <b>Date empty</b> in the form above and enter the start and end time. They are hidden on a day when a simulation exam uses that time, and times already past or already approved are hidden too. A date that has its own slot below shows only that date's own slots.</p>
+    ${dailyKeys.length ? `<div class="tw" style="margin-bottom:12px"><table><thead><tr><th>Every day</th><th></th></tr></thead><tbody>${dailyKeys.map(k => `<tr><td><b>${fmtTime(k.slice(0, 2) + ':' + k.slice(2, 4))} – ${fmtTime(k.slice(5, 7) + ':' + k.slice(7, 9))}</b></td><td><div class="acts"><button class="btn btn-danger btn-sm" data-act="mkDailyDel" data-k="${k}">Delete</button></div></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin-bottom:12px">No daily slots yet.</p>'}
+    <div class="row2"><div class="field"><label>On a simulation exam day</label><select id="mdEx"><option value="time" ${mkC().dailyEx !== 'day' ? 'selected' : ''}>Hide only the daily times that overlap an exam</option><option value="day" ${mkC().dailyEx === 'day' ? 'selected' : ''}>Hide ALL daily slots on that day</option></select></div>
+      <div class="field"><label></label><button class="btn btn-ghost" data-act="mkDailyExSave" style="margin-top:24px">💾 Save this option</button></div></div></div>
     ${up.length ? Object.keys(byDate).sort().map(d => `<div class="card box"><h3 style="margin:0 0 10px">📅 ${fmtDate(d)}</h3><div class="tw"><table><thead><tr><th>Time</th><th>Seats</th><th>Requests</th><th></th></tr></thead><tbody>${byDate[d].map(s => {
       const act = mkActive(s), pend = act.filter(b => b.status === 'pending').length, apr = act.length - pend, cap = s.capacity == null ? 'No limit' : (s.booked || 0) + ' / ' + s.capacity;
       return `<tr><td><b>${fmtTime(s.time)} – ${fmtTime(s.endTime)}</b></td><td>${cap}${s.capacity != null && (s.booked || 0) >= s.capacity ? ' <span class="badge b-red">Full</span>' : ''}</td><td>${pend ? `<span class="badge b-warn">${pend} waiting</span> ` : ''}${apr ? `<span class="badge b-ok">${apr} approved</span>` : ''}${!pend && !apr ? '<span class="muted">—</span>' : ''}</td>
@@ -121,7 +127,8 @@ function mkSlotsHTML() {
 }
 A.mkSlotAdd = (d, btn) => run(btn, async () => {
   const date = $('#msDate').value, t = $('#msStart').value, e = $('#msEnd').value, capRaw = $('#msCap').value.trim();
-  if (!date) throw new Error('Choose a date.'); if (!t || !e) throw new Error('Enter the start and end time.'); if (mkMin(e) <= mkMin(t)) throw new Error('End time must be after the start time.');
+  if (!t || !e) throw new Error('Enter the start and end time.'); if (!date) return mkDailyAdd(t, e);   // no date = repeats every day
+   if (mkMin(e) <= mkMin(t)) throw new Error('End time must be after the start time.');
   const cap = capRaw === '' ? null : Math.round(Number(capRaw)); if (cap !== null && !(cap >= 1)) throw new Error('Seats must be 1 or more (or leave it empty).');
   if (mkSlots.some(s => s.date === date && s.time === t && s.endTime === e)) throw new Error('This slot already exists.');
   await db.collection('mockSlots').add({ date, time: t, endTime: e, capacity: cap, booked: 0, createdAt: Date.now() });
@@ -154,7 +161,7 @@ A.mkSlotDel = async d => {
 
 /* ---------- settings ---------- */
 function mkSettingsHTML() {
-  const c = mkC(), dailyKeys = Object.keys(c.daily || {}).filter(k => /^\d{4}-\d{4}$/.test(k) && c.daily[k]).sort(), f = (id, label, val, type = 'text') => `<div class="field"><label>${label}</label><input id="${id}" type="${type}" value="${esc(val)}"/></div>`;
+  const c = mkC(), f = (id, label, val, type = 'text') => `<div class="field"><label>${label}</label><input id="${id}" type="${type}" value="${esc(val)}"/></div>`;
   const ta = (id, label, val, help, h = 90) => `<div class="field"><label>${label}</label><textarea id="${id}" style="min-height:${h}px">${esc(val)}</textarea>${help ? `<p class="help">${help}</p>` : ''}</div>`;
   return `<div class="card box"><h3>Mock test settings</h3>
     <div class="row2"><div class="field"><label>Students can book mock tests</label><select id="mkOn"><option value="1" ${c.enabled !== false ? 'selected' : ''}>Yes – button visible</option><option value="0" ${c.enabled === false ? 'selected' : ''}>No – hide the button</option></select></div>
@@ -167,14 +174,6 @@ function mkSettingsHTML() {
     ${ta('mkIntro', 'Short introduction (top of the form)', c.intro, '', 60)}
     ${ta('mkIns', 'Instructions shown in the form (one per line)', c.instructions, 'Each line becomes one point.', 110)}
     ${ta('mkTerms', 'Terms shown in the form (one per line)', c.terms, 'Students must tick “I agree” before sending a request.', 110)}</div>
-    <div class="card box"><h3>🔁 Daily repeating time slots</h3>
-    <p class="help" style="margin-bottom:10px">Add the times you offer EVERY day. They appear automatically on every date (up to “How many days ahead”), so you never have to add them day by day. They are hidden on a day when a simulation exam uses that time, and times that are already past or already approved are hidden too. A date where you add a normal slot (Time slots &amp; seats tab) shows only that date's own slots. While at least one daily slot is saved, students see these instead of the automatic “available times”.</p>
-    ${dailyKeys.length ? `<div class="tw" style="margin-bottom:12px"><table><thead><tr><th>Every day</th><th></th></tr></thead><tbody>${dailyKeys.map(k => `<tr><td><b>${fmtTime(k.slice(0, 2) + ':' + k.slice(2, 4))} – ${fmtTime(k.slice(5, 7) + ':' + k.slice(7, 9))}</b></td><td><div class="acts"><button class="btn btn-danger btn-sm" data-act="mkDailyDel" data-k="${k}">Delete</button></div></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin-bottom:12px">No daily slots yet.</p>'}
-    <div class="fr"><div class="field"><label>Start time</label><input id="mdStart" type="time"/></div>
-      <div class="field"><label>End time</label><input id="mdEnd" type="time"/></div>
-      <button class="btn btn-primary" data-act="mkDailyAdd">＋ Add daily slot</button></div>
-    <div class="row2" style="margin-top:14px"><div class="field"><label>On a simulation exam day</label><select id="mdEx"><option value="time" ${c.dailyEx !== 'day' ? 'selected' : ''}>Hide only the daily times that overlap an exam</option><option value="day" ${c.dailyEx === 'day' ? 'selected' : ''}>Hide ALL daily slots on that day</option></select></div>
-      <div class="field"><label></label><button class="btn btn-ghost" data-act="mkDailyExSave" style="margin-top:24px">💾 Save this option</button></div></div></div>
     <div class="card box"><h3>WhatsApp messages</h3>
     <p class="help" style="margin-bottom:10px">After you approve (or reject) a request, press the WhatsApp button – WhatsApp opens with this message ready to send. You can change the text before sending. You can use: <b>{name}</b> <b>{date}</b> <b>{time}</b> <b>{code}</b> <b>{note}</b> <b>{reason}</b></p>
     ${ta('mkWaA', 'Message when APPROVED', c.waApproved, '', 170)}
@@ -187,9 +186,7 @@ function mkSettingsHTML() {
 A.mkTab = d => { mkTab = d.t; views.mock.paint(); };
 
 /* ---------- daily repeating time slots (stored in settings/mock → daily: { '0900-1000': true }) ---------- */
-A.mkDailyAdd = (d, btn) => run(btn, async () => {
-  const t = $('#mdStart').value, e = $('#mdEnd').value;
-  if (!t || !e) throw new Error('Enter the start and end time.');
+async function mkDailyAdd(t, e) {
   const len = mkMin(e) - mkMin(t);
   if (len <= 0) throw new Error('End time must be after the start time.');
   if (len < 15 || len > 480) throw new Error('A mock test slot must be between 15 minutes and 8 hours long.');
@@ -197,8 +194,8 @@ A.mkDailyAdd = (d, btn) => run(btn, async () => {
   if (daily[key]) throw new Error('This daily slot already exists.');
   daily[key] = true;
   await db.collection('settings').doc('mock').set({ daily, updatedAt: Date.now() }, { mergeFields: ['daily', 'updatedAt'] });
-  mkCfg = Object.assign({}, mkCfg, { daily }); toast('Daily slot added', 'ok'); views.mock.paint();
-});
+  mkCfg = Object.assign({}, mkCfg, { daily }); toast('Daily slot added – it repeats every day', 'ok'); views.mock.paint();
+}
 A.mkDailyDel = async d => {
   const daily = Object.assign({}, mkCfg.daily || {}); if (!daily[d.k]) return;
   if (!await confirmBox('Delete the daily slot ' + fmtTime(d.k.slice(0, 2) + ':' + d.k.slice(2, 4)) + ' – ' + fmtTime(d.k.slice(5, 7) + ':' + d.k.slice(7, 9)) + '? Existing requests are not affected.', { okText: 'Delete', danger: true, title: 'Delete daily slot?' })) return;
