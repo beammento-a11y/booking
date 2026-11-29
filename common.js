@@ -14,7 +14,7 @@ const firebaseConfig = {
 /* ============================================================ */
 
 /* Optional: Firebase App Check (reCAPTCHA v3) – paste the site key here AFTER registering the app in Firebase Console -> App Check. */
-const APPCHECK_SITE_KEY = '';
+const APPCHECK_SITE_KEY = '6LdRGTguAAAAAJw_ykfS6XJV47XFd4in_net-6rU';
 
 const CONFIGURED = !String(firebaseConfig.apiKey).startsWith('PASTE');
 let db = null, auth = null;
