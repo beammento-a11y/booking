@@ -92,6 +92,7 @@ button.chip:hover{transform:translateY(-1px)}
 .chip.notif-btn{background:linear-gradient(135deg,var(--red),var(--red2));color:#fff;padding:8px 14px;font-size:12.5px;box-shadow:0 6px 16px rgba(192,0,26,.28)}
 .chip.notif-btn:hover{box-shadow:0 8px 20px rgba(192,0,26,.38)}
 button.chip.warn{border:1.5px solid #e8c37a;padding:7px 13px}
+.chip.ok{background:#e6f6ec;color:#12803a;border:1.5px solid #b7e2c5;padding:7px 13px}
 
 /* tables */
 .tw{overflow-x:auto}
@@ -544,7 +545,7 @@ async function computeStorage() {
 function updateNotifChip() {
   const el = $('#notifChip'); if (!el) return;
   if (typeof Notification === 'undefined') { el.innerHTML = ''; return; }
-  if (Notification.permission === 'granted') el.innerHTML = `<span class="chip" title="Desktop notifications are on">🔔</span>`;
+  if (Notification.permission === 'granted') el.innerHTML = `<button class="chip ok" data-act="notifTest" title="Notifications are ON – click to send a test notification">🔔 Notifications on</button>`;
   else if (Notification.permission === 'denied') el.innerHTML = `<button class="chip warn" data-act="notifEnable" title="Blocked in browser settings – tap for help">🔕 Blocked</button>`;
   else el.innerHTML = `<button class="chip notif-btn" data-act="notifEnable" title="Turn on desktop notifications for new bookings/requests">🔔 Enable notifications</button>`;
 }
@@ -1174,6 +1175,7 @@ const A = {
   openSide() { $('#side').classList.add('open'); $('#shade').classList.add('open'); },
   closeSide() { $('#side').classList.remove('open'); $('#shade').classList.remove('open'); },
   logout() { logout(); },
+  notifTest() { regNotifSW(); notifyNew('Test notification', 'Notifications are working ✔'); toast('Test notification sent – if you do not see a popup, check Windows Focus assist / browser notification settings', 'ok'); },
   notifEnable() {
     if (typeof Notification === 'undefined') { toast('This browser does not support notifications (on iPhone: Share → Add to Home Screen first)', 'err'); return; }
     if (!window.isSecureContext) { toast('Notifications need https:// (open the site through your real https link, not file:// or http://)', 'err'); return; }
