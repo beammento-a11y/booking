@@ -24,6 +24,12 @@ const MK_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];   // 0 = Sund
 const mkDaysOf = k => { const a = (mkC().dailyDays || {})[k]; return Array.isArray(a) && a.length ? a.filter(n => n >= 0 && n <= 6) : [0, 1, 2, 3, 4, 5, 6]; };   // no list saved = every day
 const mkDaysLabel = a => a.length === 7 ? 'Every day' : ([1, 2, 3, 4, 5].every(n => a.includes(n)) && a.length === 5 ? 'Mon – Fri' : [1, 2, 3, 4, 5, 6, 0].filter(n => a.includes(n)).map(n => MK_DAYS[n]).join(', '));
 const mkDaysBoxes = (id, sel) => `<div id="${id}" style="display:flex;gap:6px;flex-wrap:wrap">${[1, 2, 3, 4, 5, 6, 0].map(n => `<label style="display:inline-flex;align-items:center;gap:5px;padding:7px 11px;border:1.5px solid #d5dbe6;border-radius:10px;cursor:pointer;font-weight:700;font-size:13px"><input type="checkbox" value="${n}" ${sel.includes(n) ? 'checked' : ''} style="width:auto;margin:0"/>${MK_DAYS[n]}</label>`).join('')}</div>`;
+const mkHmStr = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+function mkRangePreview(c) {   // the start times students see on a day without a slot (same rule as the student page: every 30 min, the mock test must finish by the end of the range)
+  const open = mkMin(c.openTime || '09:00'), close = mkMin(c.closeTime || '18:00'), dur = c.duration || 60, out = [];
+  for (let m = open; m + dur <= close; m += 30) out.push(fmtTime(mkHmStr(m)) + ' – ' + fmtTime(mkHmStr(m + dur)));
+  return out.length ? out.length + ' times: ' + out.slice(0, 6).join(' · ') + (out.length > 6 ? ' · …' : '') : 'No time fits in this range – make the range longer or the mock test shorter.';
+}
 const mkDailyId = b => b.date + '_' + String(b.time).replace(':', '') + '-' + String(b.endTime).replace(':', '');   // seat counter of a daily slot on one date
 /* change a booking's status and (if it held a seat) give the seat back – in ONE transaction, so the seat count never drifts */
 async function mkSetStatus(b, upd, release) {
@@ -126,6 +132,15 @@ function mkSlotsHTML() {
     ${dailyKeys.length ? `<div class="tw" style="margin-bottom:12px"><table><thead><tr><th>Time</th><th>Repeats on</th><th>Seats / day</th><th></th></tr></thead><tbody>${dailyKeys.map(k => `<tr><td><b>${fmtTime(k.slice(0, 2) + ':' + k.slice(2, 4))} – ${fmtTime(k.slice(5, 7) + ':' + k.slice(7, 9))}</b></td><td>${mkDaysLabel(mkDaysOf(k))}</td><td>${typeof mkC().daily[k] === 'number' ? mkC().daily[k] : 'No limit'}</td><td><div class="acts"><button class="btn btn-ghost btn-sm" data-act="mkDailyEdit" data-k="${k}">Edit</button><button class="btn btn-danger btn-sm" data-act="mkDailyDel" data-k="${k}">Delete</button></div></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin-bottom:12px">No daily slots yet.</p>'}
     <div class="row2"><div class="field"><label>On a simulation exam day</label><select id="mdEx"><option value="time" ${mkC().dailyEx !== 'day' ? 'selected' : ''}>Hide only the daily times that overlap an exam</option><option value="day" ${mkC().dailyEx === 'day' ? 'selected' : ''}>Hide ALL daily slots on that day</option></select></div>
       <div class="field"><label></label><button class="btn btn-ghost" data-act="mkDailyExSave" style="margin-top:24px">💾 Save this option</button></div></div></div>
+    <div class="card box"><h3>🕒 Times on days without a time slot</h3>
+    <p class="help" style="margin-bottom:10px">On a date that has no slot of its own and where no repeating slot is ticked for that day of the week, students see a list of start times. Set the <b>time range</b> of that list here – students only see times <b>inside</b> this range (times of approved mock tests and simulation exams are left out).</p>
+    <div class="row2"><div class="field"><label>On those days</label><select id="mfOn"><option value="1" ${mkC().freeOn !== false ? 'selected' : ''}>Show a list of times (inside the range)</option><option value="0" ${mkC().freeOn === false ? 'selected' : ''}>Students can only use the time slots I add</option></select></div>
+      <div class="field"><label>Mock test length in minutes</label><input id="mfDur" type="number" min="15" max="480" value="${mkC().duration || 60}"/></div></div>
+    <div class="row2"><div class="field"><label>Time range – from</label><input id="mfOpen" type="time" value="${esc(mkC().openTime || '09:00')}"/></div>
+      <div class="field"><label>Time range – until (the mock test must finish by)</label><input id="mfClose" type="time" value="${esc(mkC().closeTime || '18:00')}"/></div></div>
+    <p class="help" id="mfPrev" style="margin:4px 0 12px">${esc(mkRangePreview(mkC()))}</p>
+    <button class="btn btn-primary" data-act="mkRangeSave">💾 Save time range</button></div>
+
     ${up.length ? Object.keys(byDate).sort().map(d => `<div class="card box"><h3 style="margin:0 0 10px">📅 ${fmtDate(d)}</h3><div class="tw"><table><thead><tr><th>Time</th><th>Seats</th><th>Requests</th><th></th></tr></thead><tbody>${byDate[d].map(s => {
       const act = mkActive(s), pend = act.filter(b => b.status === 'pending').length, apr = act.length - pend, cap = s.capacity == null ? 'No limit' : (s.booked || 0) + ' / ' + s.capacity;
       return `<tr><td><b>${fmtTime(s.time)} – ${fmtTime(s.endTime)}</b></td><td>${cap}${s.capacity != null && (s.booked || 0) >= s.capacity ? ' <span class="badge b-red">Full</span>' : ''}</td><td>${pend ? `<span class="badge b-warn">${pend} waiting</span> ` : ''}${apr ? `<span class="badge b-ok">${apr} approved</span>` : ''}${!pend && !apr ? '<span class="muted">—</span>' : ''}</td>
@@ -237,6 +252,15 @@ A.mkDailyEdit = d => {
     mkCfg = Object.assign({}, mkCfg, { daily, dailyDays }); m.close(); toast('Saved', 'ok'); views.mock.paint();
   });
 };
+A.mkRangeSave = (d, btn) => run(btn, async () => {
+  const op = $('#mfOpen').value, cl = $('#mfClose').value, dn = Math.round(Number($('#mfDur').value));
+  if (!op || !cl) throw new Error('Choose the start and the end of the time range.');
+  if (!(dn >= 15 && dn <= 480)) throw new Error('Mock test length must be between 15 and 480 minutes.');
+  if (mkMin(cl) - mkMin(op) < dn) throw new Error('The time range is shorter than one mock test (' + dn + ' min). Make the range longer.');
+  const upd = { openTime: op, closeTime: cl, duration: dn, freeOn: $('#mfOn').value === '1', updatedAt: Date.now() };
+  await db.collection('settings').doc('mock').set(upd, { mergeFields: Object.keys(upd) });
+  mkCfg = Object.assign({}, mkCfg, upd); toast('Time range saved', 'ok'); views.mock.paint();
+});
 A.mkDailyDel = async d => {
   const daily = Object.assign({}, mkCfg.daily || {}); if (!daily[d.k]) return;
   if (!await confirmBox('Delete the daily slot ' + fmtTime(d.k.slice(0, 2) + ':' + d.k.slice(2, 4)) + ' – ' + fmtTime(d.k.slice(5, 7) + ':' + d.k.slice(7, 9)) + '? Existing requests are not affected.', { okText: 'Delete', danger: true, title: 'Delete daily slot?' })) return;
@@ -333,38 +357,4 @@ A.mkDel = async d => {
   const b = mkGet(d.id); if (!b) return;
   if (!await confirmBox('Delete the request of <b>' + esc(b.name) + '</b>? This cannot be undone.' + (['pending', 'approved'].includes(b.status) ? ' The seat is given back.' : ''), { okText: 'Delete', danger: true, title: 'Delete request?' })) return;
   run(null, async () => {
-    const held = ['pending', 'approved'].includes(b.status), hold = held && b.slotId;
-    await db.runTransaction(async tx => {
-      const bref = db.collection('mockBookings').doc(b.id), sref = hold ? db.collection('mockSlots').doc(b.slotId) : null, ss = sref ? await tx.get(sref) : null;
-      const cref = (held && b.dailySeat) ? db.collection('mockDaily').doc(mkDailyId(b)) : null, cs = cref ? await tx.get(cref) : null;
-      tx.delete(bref); if (ss && ss.exists) tx.update(sref, { booked: Math.max(0, (ss.data().booked || 0) - 1) });
-      if (cs && cs.exists) tx.update(cref, { booked: Math.max(0, (Number(cs.data().booked) || 0) - 1) });
-    });
-    mkBookings = mkBookings.filter(x => x.id !== b.id); toast('Deleted', 'ok'); views.mock.paint();
-  });
-};
-
-
-/* ===================== MOCK TESTS -> GOOGLE SHEET =====================
-   Every mock test request is written to ONE tab, "Mock Tests", of the connected Google Sheet – the mock date is a column, rows are sorted by date and each
-   date is shaded as its own block (no separate sheet per date). It runs by itself a few seconds after any change; only new / changed requests are sent. */
-let mkSheetIdx = null, mkSheetBusy = false, mkSheetT = 0;
-const MK_SHEET_ST = ['pending', 'approved', 'rejected', 'cancelled'];
-const mkSig = b => [b.status, b.attended === true ? 1 : b.attended === false ? 0 : '', b.date, b.time, b.endTime, b.price || 0, b.name, b.phone, b.email, b.notes || ''].join('|');
-const mkRec = b => ({ code: b.id, name: b.name || '', email: b.email || '', phone: b.phone || '', date: b.date || '', time: b.time || '', endTime: b.endTime || '', status: b.status, attended: b.attended === true ? true : b.attended === false ? false : null, price: b.price || 0, createdAt: b.createdAt || 0, notes: b.notes || '', sig: mkSig(b) });
-function mkSheetKick(n = 0) { clearTimeout(mkSheetT); mkSheetT = setTimeout(() => { if (!sheetCfg.on && n < 6) mkSheetKick(n + 1); else mkSheetRun(); }, n ? 5000 : 4000); }
-async function mkSheetRun(force) {
-  if (mkSheetBusy || !sheetCfg.on || !sheetCfg.url || !can('bookings') || !mkBkReady) return null;
-  mkSheetBusy = true;
-  try {
-    if (!mkSheetIdx || force) { const r = await sheetCall(sheetCfg.url, { action: 'mockIndex' }, 60000); if (!r || !r.ok) throw new Error((r && r.error) || 'Sheet did not answer – deploy the new Code.gs first'); mkSheetIdx = r.sigs || {}; }
-    const todo = mkBookings.filter(b => b.id && b.date && MK_SHEET_ST.includes(b.status) && mkSheetIdx[b.id] !== mkSig(b));
-    for (let i = 0; i < todo.length; i += 100) {
-      const c = todo.slice(i, i + 100), r = await sheetCall(sheetCfg.url, { action: 'mock', token: await sheetTok(), entries: c.map(mkRec) }, 90000);
-      if (!r || !r.ok) throw new Error((r && r.error) || 'Sheet refused the mock test update');
-      c.forEach(b => { mkSheetIdx[b.id] = mkSig(b); });
-    }
-    return { sent: todo.length };
-  } catch (e) { mkSheetIdx = null; if (force) throw e; return null; }
-  finally { mkSheetBusy = false; }
-}
+    const held = ['pending', 'approved'].includes(b.status), hold = h
