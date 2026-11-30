@@ -357,4 +357,38 @@ A.mkDel = async d => {
   const b = mkGet(d.id); if (!b) return;
   if (!await confirmBox('Delete the request of <b>' + esc(b.name) + '</b>? This cannot be undone.' + (['pending', 'approved'].includes(b.status) ? ' The seat is given back.' : ''), { okText: 'Delete', danger: true, title: 'Delete request?' })) return;
   run(null, async () => {
-    const held = ['pending', 'approved'].includes(b.status), hold = h
+    const held = ['pending', 'approved'].includes(b.status), hold = held && b.slotId;
+    await db.runTransaction(async tx => {
+      const bref = db.collection('mockBookings').doc(b.id), sref = hold ? db.collection('mockSlots').doc(b.slotId) : null, ss = sref ? await tx.get(sref) : null;
+      const cref = (held && b.dailySeat) ? db.collection('mockDaily').doc(mkDailyId(b)) : null, cs = cref ? await tx.get(cref) : null;
+      tx.delete(bref); if (ss && ss.exists) tx.update(sref, { booked: Math.max(0, (ss.data().booked || 0) - 1) });
+      if (cs && cs.exists) tx.update(cref, { booked: Math.max(0, (Number(cs.data().booked) || 0) - 1) });
+    });
+    mkBookings = mkBookings.filter(x => x.id !== b.id); toast('Deleted', 'ok'); views.mock.paint();
+  });
+};
+
+
+/* ===================== MOCK TESTS -> GOOGLE SHEET =====================
+   Every mock test request is written to ONE tab, "Mock Tests", of the connected Google Sheet – the mock date is a column, rows are sorted by date and each
+   date is shaded as its own block (no separate sheet per date). It runs by itself a few seconds after any change; only new / changed requests are sent. */
+let mkSheetIdx = null, mkSheetBusy = false, mkSheetT = 0;
+const MK_SHEET_ST = ['pending', 'approved', 'rejected', 'cancelled'];
+const mkSig = b => [b.status, b.attended === true ? 1 : b.attended === false ? 0 : '', b.date, b.time, b.endTime, b.price || 0, b.name, b.phone, b.email, b.notes || ''].join('|');
+const mkRec = b => ({ code: b.id, name: b.name || '', email: b.email || '', phone: b.phone || '', date: b.date || '', time: b.time || '', endTime: b.endTime || '', status: b.status, attended: b.attended === true ? true : b.attended === false ? false : null, price: b.price || 0, createdAt: b.createdAt || 0, notes: b.notes || '', sig: mkSig(b) });
+function mkSheetKick(n = 0) { clearTimeout(mkSheetT); mkSheetT = setTimeout(() => { if (!sheetCfg.on && n < 6) mkSheetKick(n + 1); else mkSheetRun(); }, n ? 5000 : 4000); }
+async function mkSheetRun(force) {
+  if (mkSheetBusy || !sheetCfg.on || !sheetCfg.url || !can('bookings') || !mkBkReady) return null;
+  mkSheetBusy = true;
+  try {
+    if (!mkSheetIdx || force) { const r = await sheetCall(sheetCfg.url, { action: 'mockIndex' }, 60000); if (!r || !r.ok) throw new Error((r && r.error) || 'Sheet did not answer – deploy the new Code.gs first'); mkSheetIdx = r.sigs || {}; }
+    const todo = mkBookings.filter(b => b.id && b.date && MK_SHEET_ST.includes(b.status) && mkSheetIdx[b.id] !== mkSig(b));
+    for (let i = 0; i < todo.length; i += 100) {
+      const c = todo.slice(i, i + 100), r = await sheetCall(sheetCfg.url, { action: 'mock', token: await sheetTok(), entries: c.map(mkRec) }, 90000);
+      if (!r || !r.ok) throw new Error((r && r.error) || 'Sheet refused the mock test update');
+      c.forEach(b => { mkSheetIdx[b.id] = mkSig(b); });
+    }
+    return { sent: todo.length };
+  } catch (e) { mkSheetIdx = null; if (force) throw e; return null; }
+  finally { mkSheetBusy = false; }
+}
