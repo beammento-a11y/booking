@@ -20,13 +20,20 @@ const mkGet = id => mkBookings.find(x => x.id === id);
 const mkSlotOf = id => mkSlots.find(x => x.id === id);
 const mkActive = s => mkBookings.filter(b => b.slotId === s.id && ['pending', 'approved'].includes(b.status));
 
+const MK_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];   // 0 = Sunday … 6 = Saturday (same as JS getDay)
+const mkDaysOf = k => { const a = (mkC().dailyDays || {})[k]; return Array.isArray(a) && a.length ? a.filter(n => n >= 0 && n <= 6) : [0, 1, 2, 3, 4, 5, 6]; };   // no list saved = every day
+const mkDaysLabel = a => a.length === 7 ? 'Every day' : ([1, 2, 3, 4, 5].every(n => a.includes(n)) && a.length === 5 ? 'Mon – Fri' : [1, 2, 3, 4, 5, 6, 0].filter(n => a.includes(n)).map(n => MK_DAYS[n]).join(', '));
+const mkDaysBoxes = (id, sel) => `<div id="${id}" style="display:flex;gap:6px;flex-wrap:wrap">${[1, 2, 3, 4, 5, 6, 0].map(n => `<label style="display:inline-flex;align-items:center;gap:5px;padding:7px 11px;border:1.5px solid #d5dbe6;border-radius:10px;cursor:pointer;font-weight:700;font-size:13px"><input type="checkbox" value="${n}" ${sel.includes(n) ? 'checked' : ''} style="width:auto;margin:0"/>${MK_DAYS[n]}</label>`).join('')}</div>`;
+const mkDailyId = b => b.date + '_' + String(b.time).replace(':', '') + '-' + String(b.endTime).replace(':', '');   // seat counter of a daily slot on one date
 /* change a booking's status and (if it held a seat) give the seat back – in ONE transaction, so the seat count never drifts */
 async function mkSetStatus(b, upd, release) {
   await db.runTransaction(async tx => {
     const bref = db.collection('mockBookings').doc(b.id), sref = b.slotId ? db.collection('mockSlots').doc(b.slotId) : null;
     const ss = (release && sref) ? await tx.get(sref) : null;
+    const cref = (release && b.dailySeat) ? db.collection('mockDaily').doc(mkDailyId(b)) : null, cs = cref ? await tx.get(cref) : null;
     tx.update(bref, upd);
     if (ss && ss.exists) tx.update(sref, { booked: Math.max(0, (ss.data().booked || 0) - 1) });
+    if (cs && cs.exists) tx.update(cref, { booked: Math.max(0, (Number(cs.data().booked) || 0) - 1) });
   });
   Object.assign(b, upd);
 }
@@ -41,7 +48,7 @@ window.subscribe = function () {
   unsubs.push(db.collection('mockSlots').onSnapshot(s => { mkSlots = s.docs.map(d => ({ id: d.id, ...d.data() })); refresh(); }, bad));
   unsubs.push(db.collection('mockBookings').onSnapshot(s => {
     if (!mkFirst) s.docChanges().forEach(c => { if (c.type === 'added' && c.doc.data().status === 'pending') { toast('📝 New mock test request from ' + c.doc.data().name, 'ok'); notifyNew('New mock test request', c.doc.data().name + ' – ' + fmtDate(c.doc.data().date, true)); } });
-    mkFirst = false; mkBookings = s.docs.map(d => ({ id: d.id, ...d.data() })); mkBkReady = true; refresh(); mkSyncAvail();
+    mkFirst = false; mkBookings = s.docs.map(d => ({ id: d.id, ...d.data() })); mkBkReady = true; refresh(); mkSyncAvail(); mkSheetKick();
   }, bad));
   /* public copy of the APPROVED mock test times (no names / codes) – students use it to hide taken times on dates without time slots */
   unsubs.push(db.collection('mockAvail').onSnapshot(s => { mkAvail = {}; s.docs.forEach(d => { mkAvail[d.id] = d.data().iv || {}; }); mkAvailReady = true; mkSyncAvail(); }, () => { /* not allowed / offline */ }));
@@ -108,14 +115,15 @@ function mkSlotsHTML() {
   const dailyKeys = Object.keys(mkC().daily || {}).filter(k => /^\d{4}-\d{4}$/.test(k) && mkC().daily[k]).sort();
   return `<div class="card box"><h3>Add a mock test time slot</h3>
     <p class="help" style="margin-bottom:10px"><b>Time slots are optional.</b> On a date that has slots, students can only pick those slots. On a date with NO slots, students see the available times of the system (set in “Instructions, terms &amp; WhatsApp”), without the times of approved mock tests and simulation exams. Add as many slots as you need for a date (press “Add slot” again for the next one). Seats are optional too – leave empty for unlimited seats. A seat is held as soon as a student sends a request and is given back if the request is rejected or cancelled.</p>
-    <div class="fr"><div class="field"><label>Date <span class="muted" style="font-weight:500">(empty = every day)</span></label><input id="msDate" type="date" min="${today}" value="${esc(mkLastDate)}"/></div>
+    <div class="fr"><div class="field"><label>Date <span class="muted" style="font-weight:500">(empty = repeating slot)</span></label><input id="msDate" type="date" min="${today}" value="${esc(mkLastDate)}"/></div>
       <div class="field"><label>Start time</label><input id="msStart" type="time"/></div>
       <div class="field"><label>End time</label><input id="msEnd" type="time"/></div>
-      <div class="field"><label>Seats (optional)</label><input id="msCap" type="number" min="1" placeholder="No limit"/></div>
+      <div class="field"><label>Seats (optional · per day for daily slots)</label><input id="msCap" type="number" min="1" placeholder="No limit"/></div>
+      <div class="field" style="flex-basis:100%"><label>Repeat on <span class="muted" style="font-weight:500">(only used when the Date is empty – tick the days of the week)</span></label>${mkDaysBoxes('msDays', [0, 1, 2, 3, 4, 5, 6])}</div>
       <button class="btn btn-primary" data-act="mkSlotAdd">＋ Add slot</button></div></div>
     <div class="card box"><h3>🔁 Daily repeating time slots</h3>
-    <p class="help" style="margin-bottom:10px">These times repeat <b>every day</b> automatically – no date needed. To add one, leave the <b>Date empty</b> in the form above and enter the start and end time. They are hidden on a day when a simulation exam uses that time, and times already past or already approved are hidden too. A date that has its own slot below shows only that date's own slots.</p>
-    ${dailyKeys.length ? `<div class="tw" style="margin-bottom:12px"><table><thead><tr><th>Every day</th><th></th></tr></thead><tbody>${dailyKeys.map(k => `<tr><td><b>${fmtTime(k.slice(0, 2) + ':' + k.slice(2, 4))} – ${fmtTime(k.slice(5, 7) + ':' + k.slice(7, 9))}</b></td><td><div class="acts"><button class="btn btn-danger btn-sm" data-act="mkDailyDel" data-k="${k}">Delete</button></div></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin-bottom:12px">No daily slots yet.</p>'}
+    <p class="help" style="margin-bottom:10px">These times repeat automatically on the <b>days of the week you tick</b> – no date needed. To add one, leave the <b>Date empty</b> in the form above, tick the days and enter the start and end time. On the days that are not ticked (and on days with no repeating slot at all) the system runs as normal – the available times of the system. They are hidden on a day when a simulation exam uses that time, and times already past or already approved are hidden too. A date that has its own slot below shows only that date's own slots.</p>
+    ${dailyKeys.length ? `<div class="tw" style="margin-bottom:12px"><table><thead><tr><th>Time</th><th>Repeats on</th><th>Seats / day</th><th></th></tr></thead><tbody>${dailyKeys.map(k => `<tr><td><b>${fmtTime(k.slice(0, 2) + ':' + k.slice(2, 4))} – ${fmtTime(k.slice(5, 7) + ':' + k.slice(7, 9))}</b></td><td>${mkDaysLabel(mkDaysOf(k))}</td><td>${typeof mkC().daily[k] === 'number' ? mkC().daily[k] : 'No limit'}</td><td><div class="acts"><button class="btn btn-ghost btn-sm" data-act="mkDailyEdit" data-k="${k}">Edit</button><button class="btn btn-danger btn-sm" data-act="mkDailyDel" data-k="${k}">Delete</button></div></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin-bottom:12px">No daily slots yet.</p>'}
     <div class="row2"><div class="field"><label>On a simulation exam day</label><select id="mdEx"><option value="time" ${mkC().dailyEx !== 'day' ? 'selected' : ''}>Hide only the daily times that overlap an exam</option><option value="day" ${mkC().dailyEx === 'day' ? 'selected' : ''}>Hide ALL daily slots on that day</option></select></div>
       <div class="field"><label></label><button class="btn btn-ghost" data-act="mkDailyExSave" style="margin-top:24px">💾 Save this option</button></div></div></div>
     ${up.length ? Object.keys(byDate).sort().map(d => `<div class="card box"><h3 style="margin:0 0 10px">📅 ${fmtDate(d)}</h3><div class="tw"><table><thead><tr><th>Time</th><th>Seats</th><th>Requests</th><th></th></tr></thead><tbody>${byDate[d].map(s => {
@@ -127,9 +135,14 @@ function mkSlotsHTML() {
 }
 A.mkSlotAdd = (d, btn) => run(btn, async () => {
   const date = $('#msDate').value, t = $('#msStart').value, e = $('#msEnd').value, capRaw = $('#msCap').value.trim();
-  if (!t || !e) throw new Error('Enter the start and end time.'); if (!date) return mkDailyAdd(t, e);   // no date = repeats every day
-   if (mkMin(e) <= mkMin(t)) throw new Error('End time must be after the start time.');
+  if (!t || !e) throw new Error('Enter the start and end time.');
   const cap = capRaw === '' ? null : Math.round(Number(capRaw)); if (cap !== null && !(cap >= 1)) throw new Error('Seats must be 1 or more (or leave it empty).');
+  if (!date) {   // no date = a repeating slot on the ticked days of the week
+    const days = [...document.querySelectorAll('#msDays input:checked')].map(i => Number(i.value));
+    if (!days.length) throw new Error('Tick at least one day of the week to repeat on.');
+    return mkDailyAdd(t, e, cap, days);
+  }
+   if (mkMin(e) <= mkMin(t)) throw new Error('End time must be after the start time.');
   if (mkSlots.some(s => s.date === date && s.time === t && s.endTime === e)) throw new Error('This slot already exists.');
   await db.collection('mockSlots').add({ date, time: t, endTime: e, capacity: cap, booked: 0, createdAt: Date.now() });
   mkLastDate = date;
@@ -186,23 +199,51 @@ function mkSettingsHTML() {
 A.mkTab = d => { mkTab = d.t; views.mock.paint(); };
 
 /* ---------- daily repeating time slots (stored in settings/mock → daily: { '0900-1000': true }) ---------- */
-async function mkDailyAdd(t, e) {
+async function mkDailyAdd(t, e, cap, days) {
   const len = mkMin(e) - mkMin(t);
   if (len <= 0) throw new Error('End time must be after the start time.');
   if (len < 15 || len > 480) throw new Error('A mock test slot must be between 15 minutes and 8 hours long.');
   const key = t.replace(':', '') + '-' + e.replace(':', ''), daily = Object.assign({}, mkCfg.daily || {});
-  if (daily[key]) throw new Error('This daily slot already exists.');
-  daily[key] = true;
-  await db.collection('settings').doc('mock').set({ daily, updatedAt: Date.now() }, { mergeFields: ['daily', 'updatedAt'] });
-  mkCfg = Object.assign({}, mkCfg, { daily }); toast('Daily slot added – it repeats every day', 'ok'); views.mock.paint();
+  if (daily[key]) throw new Error('This daily slot already exists – use Edit to change its seats.');
+  daily[key] = cap || true;   // a number = seats per day, true = no limit
+  const dailyDays = Object.assign({}, mkCfg.dailyDays || {}); if (days.length === 7) delete dailyDays[key]; else dailyDays[key] = days.slice().sort();   // days of the week (0 = Sunday); none saved = every day
+  await db.collection('settings').doc('mock').set({ daily, dailyDays, updatedAt: Date.now() }, { mergeFields: ['daily', 'dailyDays', 'updatedAt'] });
+  mkCfg = Object.assign({}, mkCfg, { daily, dailyDays }); toast('Repeating slot added – ' + mkDaysLabel(days), 'ok'); views.mock.paint();
 }
+A.mkDailyEdit = d => {
+  const daily0 = mkC().daily || {}; if (!daily0[d.k]) return;
+  const hm = (k, o) => k.slice(o, o + 2) + ':' + k.slice(o + 2, o + 4);
+  const m = modal(`<h2 class="mh">Edit daily slot</h2><p class="msub">${fmtTime(hm(d.k, 0))} – ${fmtTime(hm(d.k, 5))} · repeats ${esc(mkDaysLabel(mkDaysOf(d.k)).toLowerCase())}</p>
+    <div class="row2"><div class="field"><label>Start time</label><input id="deS" type="time" value="${hm(d.k, 0)}"/></div><div class="field"><label>End time</label><input id="deE" type="time" value="${hm(d.k, 5)}"/></div></div>
+    <div class="field"><label>Seats per day (optional)</label><input id="deC" type="number" min="1" placeholder="No limit" value="${typeof daily0[d.k] === 'number' ? daily0[d.k] : ''}"/></div>
+    <div class="field"><label>Repeat on</label>${mkDaysBoxes('deDays', mkDaysOf(d.k))}</div>
+    <p class="help">Requests students already sent keep their own time – only the daily slot changes from now on.</p>
+    <div class="err" id="deErr"></div><button class="btn btn-primary btn-block" id="deGo">Save</button>`);
+  m.$('#deGo').onclick = () => run(m.$('#deGo'), async () => {
+    const t = m.$('#deS').value, e = m.$('#deE').value, er = m.$('#deErr'); er.textContent = '';
+    if (!t || !e) { er.textContent = 'Enter the start and end time.'; return; }
+    const len = mkMin(e) - mkMin(t);
+    if (len <= 0) { er.textContent = 'End time must be after the start time.'; return; }
+    if (len < 15 || len > 480) { er.textContent = 'A mock test slot must be between 15 minutes and 8 hours long.'; return; }
+    const key = t.replace(':', '') + '-' + e.replace(':', ''), daily = Object.assign({}, mkCfg.daily || {});
+    const cr = m.$('#deC').value.trim(), cap = cr === '' ? null : Math.round(Number(cr));
+    if (cap !== null && !(cap >= 1)) { er.textContent = 'Seats must be 1 or more (or leave it empty).'; return; }
+    if (key !== d.k && daily[key]) { er.textContent = 'This daily slot already exists.'; return; }
+    const days = [...m.el.querySelectorAll('#deDays input:checked')].map(i => Number(i.value));
+    if (!days.length) { er.textContent = 'Tick at least one day of the week.'; return; }
+    const dailyDays = Object.assign({}, mkCfg.dailyDays || {}); delete dailyDays[d.k]; if (days.length < 7) dailyDays[key] = days.sort();
+    delete daily[d.k]; daily[key] = cap || true;
+    await db.collection('settings').doc('mock').set({ daily, dailyDays, updatedAt: Date.now() }, { mergeFields: ['daily', 'dailyDays', 'updatedAt'] });
+    mkCfg = Object.assign({}, mkCfg, { daily, dailyDays }); m.close(); toast('Saved', 'ok'); views.mock.paint();
+  });
+};
 A.mkDailyDel = async d => {
   const daily = Object.assign({}, mkCfg.daily || {}); if (!daily[d.k]) return;
   if (!await confirmBox('Delete the daily slot ' + fmtTime(d.k.slice(0, 2) + ':' + d.k.slice(2, 4)) + ' – ' + fmtTime(d.k.slice(5, 7) + ':' + d.k.slice(7, 9)) + '? Existing requests are not affected.', { okText: 'Delete', danger: true, title: 'Delete daily slot?' })) return;
-  delete daily[d.k];
+  delete daily[d.k]; const dailyDays = Object.assign({}, mkCfg.dailyDays || {}); delete dailyDays[d.k];
   run(null, async () => {
-    await db.collection('settings').doc('mock').set({ daily, updatedAt: Date.now() }, { mergeFields: ['daily', 'updatedAt'] });
-    mkCfg = Object.assign({}, mkCfg, { daily }); toast('Deleted', 'ok'); views.mock.paint();
+    await db.collection('settings').doc('mock').set({ daily, dailyDays, updatedAt: Date.now() }, { mergeFields: ['daily', 'dailyDays', 'updatedAt'] });
+    mkCfg = Object.assign({}, mkCfg, { daily, dailyDays }); toast('Deleted', 'ok'); views.mock.paint();
   });
 };
 A.mkDailyExSave = (d, btn) => run(btn, async () => {
@@ -292,11 +333,38 @@ A.mkDel = async d => {
   const b = mkGet(d.id); if (!b) return;
   if (!await confirmBox('Delete the request of <b>' + esc(b.name) + '</b>? This cannot be undone.' + (['pending', 'approved'].includes(b.status) ? ' The seat is given back.' : ''), { okText: 'Delete', danger: true, title: 'Delete request?' })) return;
   run(null, async () => {
-    const hold = ['pending', 'approved'].includes(b.status) && b.slotId;
+    const held = ['pending', 'approved'].includes(b.status), hold = held && b.slotId;
     await db.runTransaction(async tx => {
       const bref = db.collection('mockBookings').doc(b.id), sref = hold ? db.collection('mockSlots').doc(b.slotId) : null, ss = sref ? await tx.get(sref) : null;
+      const cref = (held && b.dailySeat) ? db.collection('mockDaily').doc(mkDailyId(b)) : null, cs = cref ? await tx.get(cref) : null;
       tx.delete(bref); if (ss && ss.exists) tx.update(sref, { booked: Math.max(0, (ss.data().booked || 0) - 1) });
+      if (cs && cs.exists) tx.update(cref, { booked: Math.max(0, (Number(cs.data().booked) || 0) - 1) });
     });
     mkBookings = mkBookings.filter(x => x.id !== b.id); toast('Deleted', 'ok'); views.mock.paint();
   });
 };
+
+
+/* ===================== MOCK TESTS -> GOOGLE SHEET =====================
+   Every mock test request is written to ONE tab, "Mock Tests", of the connected Google Sheet – the mock date is a column, rows are sorted by date and each
+   date is shaded as its own block (no separate sheet per date). It runs by itself a few seconds after any change; only new / changed requests are sent. */
+let mkSheetIdx = null, mkSheetBusy = false, mkSheetT = 0;
+const MK_SHEET_ST = ['pending', 'approved', 'rejected', 'cancelled'];
+const mkSig = b => [b.status, b.attended === true ? 1 : b.attended === false ? 0 : '', b.date, b.time, b.endTime, b.price || 0, b.name, b.phone, b.email, b.notes || ''].join('|');
+const mkRec = b => ({ code: b.id, name: b.name || '', email: b.email || '', phone: b.phone || '', date: b.date || '', time: b.time || '', endTime: b.endTime || '', status: b.status, attended: b.attended === true ? true : b.attended === false ? false : null, price: b.price || 0, createdAt: b.createdAt || 0, notes: b.notes || '', sig: mkSig(b) });
+function mkSheetKick(n = 0) { clearTimeout(mkSheetT); mkSheetT = setTimeout(() => { if (!sheetCfg.on && n < 6) mkSheetKick(n + 1); else mkSheetRun(); }, n ? 5000 : 4000); }
+async function mkSheetRun(force) {
+  if (mkSheetBusy || !sheetCfg.on || !sheetCfg.url || !can('bookings') || !mkBkReady) return null;
+  mkSheetBusy = true;
+  try {
+    if (!mkSheetIdx || force) { const r = await sheetCall(sheetCfg.url, { action: 'mockIndex' }, 60000); if (!r || !r.ok) throw new Error((r && r.error) || 'Sheet did not answer – deploy the new Code.gs first'); mkSheetIdx = r.sigs || {}; }
+    const todo = mkBookings.filter(b => b.id && b.date && MK_SHEET_ST.includes(b.status) && mkSheetIdx[b.id] !== mkSig(b));
+    for (let i = 0; i < todo.length; i += 100) {
+      const c = todo.slice(i, i + 100), r = await sheetCall(sheetCfg.url, { action: 'mock', token: await sheetTok(), entries: c.map(mkRec) }, 90000);
+      if (!r || !r.ok) throw new Error((r && r.error) || 'Sheet refused the mock test update');
+      c.forEach(b => { mkSheetIdx[b.id] = mkSig(b); });
+    }
+    return { sent: todo.length };
+  } catch (e) { mkSheetIdx = null; if (force) throw e; return null; }
+  finally { mkSheetBusy = false; }
+}
