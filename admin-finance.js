@@ -9,7 +9,7 @@ const fWhen = t => t ? new Date(t).toLocaleString('en-GB', { timeZone: 'Asia/Col
 const fDay = t => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' });
 const fRefunds = () => rentBookings.filter(b => b.refundStatus);
 const _refresh = window.refresh;
-window.refresh = function () { _refresh.apply(this, arguments); finBadge(); };
+window.refresh = function () { _refresh.apply(this, arguments); finBadge(); incSheetKick(); };
 function finBadge() {
   const a = $('#nav a[data-nav=refunds]'); if (!a) return; const n = fRefunds().filter(b => b.refundStatus === 'requested').length; let bd = a.querySelector('.badge');
   if (!n) { if (bd) bd.remove(); return; } if (!bd) { bd = document.createElement('span'); bd.className = 'badge b-red'; bd.style.marginLeft = '6px'; a.appendChild(bd); } bd.textContent = n;
@@ -128,7 +128,7 @@ views.income = {
     const mm = []; for (let i = 11; i >= 0; i--) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); const k = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); mm.push([k, all.filter(e => fDay(e.t).startsWith(k)).reduce((a, e) => a + e.amt, 0)]); }
     const mx = Math.max(1, ...mm.map(x => Math.abs(x[1])));
     view.innerHTML = `<div class="card box"><div class="fr" style="gap:10px;flex-wrap:wrap;align-items:center"><b>Period</b><select data-chg="incPer" style="max-width:220px"><option value="all" ${incPeriod === 'all' ? 'selected' : ''}>All time</option>${years.map(y => `<option value="${y}" ${incPeriod === y ? 'selected' : ''}>Year ${y}</option>`).join('')}${months.map(m => `<option value="${m}" ${incPeriod === m ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}</select>
-      <button class="btn btn-ghost btn-sm" data-act="incCsv">⬇ Download CSV</button><button class="btn btn-primary btn-sm" data-act="incPdf">⬇ Full system report (PDF)</button><span class="muted">cash basis – money counted on the day it was verified / refunded</span></div></div>
+      <button class="btn btn-ghost btn-sm" data-act="incSheet">⬆ Update Google Sheet</button><button class="btn btn-ghost btn-sm" data-act="incCsv">⬇ Download CSV</button><button class="btn btn-primary btn-sm" data-act="incPdf">⬇ Full system report (PDF)</button><span class="muted">cash basis – money counted on the day it was verified / refunded</span></div></div>
     <div class="stats"><div class="card stat"><i>💰</i><div><b>${rs(adv)}</b><span>Advances received</span></div></div><div class="card stat"><i>🧾</i><div><b>${rs(bal)}</b><span>Balances received</span></div></div><div class="card stat"><i>📝</i><div><b>${rs(exam)}</b><span>Exam fees received</span></div></div><div class="card stat"><i>📝</i><div><b>${rs(mock)}</b><span>Mock test fees received</span></div></div><div class="card stat"><i>💸</i><div><b>${rs(ref)}</b><span>Refunds paid</span></div></div><div class="card stat" style="background:linear-gradient(135deg,rgba(47,210,122,.12),transparent)"><i>📈</i><div><b>${rs(net)}</b><span>NET INCOME</span></div></div></div>
     <div class="stats"><div class="card stat"><i>⏳</i><div><b>${rs(toCollect)}</b><span>Balances still to collect (${conf.length} confirmed)</span></div></div><div class="card stat"><i>📎</i><div><b>${rs(advAwait)}</b><span>Advances awaiting verification</span></div></div><div class="card stat"><i>↩️</i><div><b>${rs(owed)}</b><span>Refunds waiting to be paid</span></div></div></div>
     <div class="card box"><h3>Last 12 months – net income</h3><div style="display:flex;gap:6px;align-items:flex-end;height:130px">${mm.map(([k, v]) => `<div style="flex:1;text-align:center;font-size:10px" title="${monthLabel(k)}: ${rs(v)}"><div style="height:${Math.round(Math.abs(v) / mx * 100)}px;background:${v < 0 ? 'var(--red)' : 'var(--blue2)'};border-radius:6px 6px 0 0;min-height:2px"></div>${k.slice(5)}</div>`).join('')}</div></div>
@@ -203,4 +203,44 @@ A.incPdf = async (d, btn) => {
     doc.save('Mentobeam-full-system-report-' + (per || 'all-time') + '.pdf'); toast('Report downloaded', 'ok');
   } catch (e) { toast('Could not create the PDF: ' + errMsg(e), 'err'); }
   finally { if (btn) { btn.disabled = false; btn.textContent = '⬇ Full system report (PDF)'; } }
+};
+
+/* ===================== INCOME -> GOOGLE SHEET =====================
+   Every income entry above (advance, balance, refund, exam fee, mock fee) is written to ONE tab, "Income", of the connected Google Sheet –
+   all days in the same sheet (one row per payment, each day shaded, plus a day-by-day summary). It runs by itself a few seconds after any
+   change; only entries the sheet does not have yet (or whose amount changed) are sent. A payment that is undone is marked "Reversed". */
+let incSheetIdx = null, incSheetBusy = false, incSheetT = 0;
+const incKey = e => e.type + '|' + e.b.id + '|' + e.t;
+const incRec = e => ({ k: incKey(e), t: e.t, d: fDay(e.t), tm: new Date(e.t).toLocaleTimeString('en-GB', { timeZone: 'Asia/Colombo', hour: '2-digit', minute: '2-digit' }), type: e.type, name: e.b.name || '', phone: e.b.phone || '', space: e.b.spaceName || '', pkg: e.b.packageName || '', bdate: e.b.date || '', amt: e.amt, code: e.b.id });
+function incSheetKick() { clearTimeout(incSheetT); incSheetT = setTimeout(() => incSheetRun(), 4000); }
+async function incSheetRun(force) {
+  if (incSheetBusy || !sheetCfg.on || !sheetCfg.url || !can('income')) return null;
+  incSheetBusy = true;
+  try {
+    const ent = incEntries();
+    if (!incSheetIdx || force) { const r = await sheetCall(sheetCfg.url, { action: 'incomeIndex' }, 60000); if (!r || !r.ok) throw new Error((r && r.error) || 'Sheet did not answer – deploy the new Code.gs first'); incSheetIdx = r.keys || {}; }
+    const live = {}; ent.forEach(e => { live[incKey(e)] = 1; });
+    const todo = ent.filter(e => { const x = incSheetIdx[incKey(e)]; return !x || Math.round(x.a) !== Math.round(e.amt) || x.s !== 'Counted'; });
+    const ids = new Set([...rentBookings.map(b => b.id), ...(typeof bookings !== 'undefined' ? bookings : []).map(b => b.id), ...(typeof mkBookings !== 'undefined' ? mkBookings : []).map(b => b.id)]);
+    const voids = Object.keys(incSheetIdx).filter(k => !live[k] && incSheetIdx[k].s === 'Counted' && ids.has(k.split('|')[1]));   // booking still exists but the payment no longer counts
+    for (let i = 0; i < todo.length; i += 150) {
+      const c = todo.slice(i, i + 150), r = await sheetCall(sheetCfg.url, { action: 'income', token: await sheetTok(), entries: c.map(incRec), voids: [] }, 90000);
+      if (!r || !r.ok) throw new Error((r && r.error) || 'Sheet refused the income update');
+      c.forEach(e => { incSheetIdx[incKey(e)] = { a: e.amt, s: 'Counted' }; });
+    }
+    if (voids.length) {
+      const r = await sheetCall(sheetCfg.url, { action: 'income', token: await sheetTok(), entries: [], voids }, 90000);
+      if (!r || !r.ok) throw new Error((r && r.error) || 'Sheet refused the income update');
+      voids.forEach(k => { incSheetIdx[k].s = 'Reversed'; });
+    }
+    return { sent: todo.length, reversed: voids.length };
+  } catch (e) { incSheetIdx = null; if (force) throw e; return null; }
+  finally { incSheetBusy = false; }
+}
+A.incSheet = async (d, btn) => {
+  if (!sheetCfg.on || !sheetCfg.url) { toast('Connect the Google Sheet first (Google Sheet page)', 'err'); return; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Updating…'; }
+  try { const r = await incSheetRun(true); toast(r ? 'Google Sheet updated – ' + r.sent + ' new / changed, ' + r.reversed + ' reversed' : 'Another update is running – try again in a moment', r ? 'ok' : ''); }
+  catch (e) { toast('Could not update the Google Sheet: ' + errMsg(e), 'err'); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '⬆ Update Google Sheet'; } }
 };
