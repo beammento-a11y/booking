@@ -538,10 +538,13 @@ const mockDur = () => Math.max(15, Math.min(480, Math.round(Number(mock.duration
 /* the available times of a date that has NO admin-made time slots: opening hours minus approved mock tests and simulation exams (and times already past) */
 function mockFreeTimes(date) {
   if (!date || mock.freeOn === false) return [];
-  const open = mkMin(mock.openTime || '09:00'), close = mkMin(mock.closeTime || '18:00'), dur = mockDur(), busy = [], now = Date.now(), out = [];
+  const ranges = (Array.isArray(mock.freeRanges) ? mock.freeRanges : []).filter(r => /^\d{2}:\d{2}-\d{2}:\d{2}$/.test(r)).map(r => [mkMin(r.slice(0, 5)), mkMin(r.slice(6))]);   // time ranges the admin added for days without a slot
+  if (!ranges.length) ranges.push([mkMin(mock.openTime || '09:00'), mkMin(mock.closeTime || '18:00')]);
+  const dur = mockDur(), busy = [], now = Date.now(), out = [], seen = {};
   Object.keys(mockAvailIv || {}).forEach(k => { if ((mockAvailIv[k] || 0) > 0 && /^\d{4}-\d{4}$/.test(k)) busy.push([mkHM(k.slice(0, 4)), mkHM(k.slice(5))]); });
   slots.filter(x => x.date === date).forEach(x => busy.push([mkMin(x.time), mkMin(x.endTime || addMinutes(x.time, 120))]));
-  for (let m = open; m + dur <= close; m += 30) { if (ts(date, mkStr(m)) <= now) continue; if (busy.some(b => m < b[1] && m + dur > b[0])) continue; out.push(mkStr(m)); }
+  ranges.forEach(([open, close]) => { for (let m = open; m + dur <= close; m += 30) { if (seen[m]) continue; if (ts(date, mkStr(m)) <= now) continue; if (busy.some(b => m < b[1] && m + dur > b[0])) continue; seen[m] = 1; out.push(mkStr(m)); } });
+  out.sort((a, b) => mkMin(a) - mkMin(b));
   return out;
 }
 /* daily repeating time slots (set by the admin in settings/mock → daily: { '0900-1000': true }): shown on every date that has no admin-made slot,
