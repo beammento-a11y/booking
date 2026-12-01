@@ -85,7 +85,7 @@ function render() {
   const rt = R.rental;
   $('#intro').textContent = rt.intro || '';
   const exam = `<a class="rn-card" href="exam.html" style="text-decoration:none"><div class="rn-img" style="font-size:60px">🎓<span class="rn-tag"><span class="badge b-ok">Open</span></span><span class="rn-hov">Book a seat →</span></div>
-    <div class="rn-bd"><h3>PTE Simulation Exam</h3><p>Practise in real exam conditions with Yes For PTE.</p><div class="rn-from">Pick a date & time slot</div></div></a>`;
+    <div class="rn-bd"><h3>PTE Simulation & Mock Exam</h3><p>Practise in real exam conditions with Yes For PTE.</p><div class="rn-from">Pick a date & time slot</div></div></a>`;
   $('#cards').innerHTML = exam + R.spaces.map(card).join('');
   $$('#cards button.rn-card').forEach(b => b.onclick = () => openSpace(b.dataset.id));
   $('#termList').innerHTML = (rt.terms || []).map(t => `<li><span>${esc(t)}</span></li>`).join('');
