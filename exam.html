@@ -1,34 +1,12 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta property="og:type" content="website">
-    <meta property="og:site_name" content="MentoBeam">
-
-    <meta property="og:title" content="MentoBeam - Exams, Venue Hire & Training Spaces">
-
-    <meta property="og:description" content="Find your perfect venue and book online with MentoBeam.">
-
-    <meta property="og:url" content="https://beammento-a11y.github.io/booking/">
-
-    <!-- Cloudinary Hosted Preview Image -->
-    <meta property="og:image" content="https://res.cloudinary.com/kkgqtlai/image/upload/f_auto,q_auto/file_000000006a6c8211ba5674dfe1b61b01">
-
-    <meta property="og:image:secure_url" content="https://res.cloudinary.com/kkgqtlai/image/upload/f_auto,q_auto/file_000000006a6c8211ba5674dfe1b61b01">
-
-    <!-- Twitter / X Preview -->
-    <meta name="twitter:card" content="summary_large_image">
-
-    <meta name="twitter:title" content="MentoBeam - Exams, Venue Hire & Training Spaces">
-
-    <meta name="twitter:description" content="Find your perfect venue and book online with MentoBeam.">
-
-    <meta name="twitter:image" content="https://res.cloudinary.com/kkgqtlai/image/upload/f_auto,q_auto/file_000000006a6c8211ba5674dfe1b61b01">
-
+  <meta property="og:type" content="website"> <meta property="og:site_name" content="MentoBeam"> <meta property="og:title" content="MentoBeam - Exams, Venue Hire & Training Spaces"> <meta property="og:description" content="Find your perfect venue and book online with MentoBeam."> <meta property="og:url" content="https://beammento-a11y.github.io/booking/"> <!-- Cloudinary Hosted Preview Image --> <meta property="og:image" content="https://res.cloudinary.com/kkgqtlai/image/upload/f_auto,q_auto/file_000000006a6c8211ba5674dfe1b61b01"> <meta property="og:image:secure_url" content="https://res.cloudinary.com/kkgqtlai/image/upload/f_auto,q_auto/file_000000006a6c8211ba5674dfe1b61b01"> <!-- Twitter / X Preview --> <meta name="twitter:card" content="summary_large_image"> <meta name="twitter:title" content="MentoBeam - Exams, Venue Hire & Training Spaces"> <meta name="twitter:description" content="Find your perfect venue and book online with MentoBeam."> <meta name="twitter:image" content="https://res.cloudinary.com/kkgqtlai/image/upload/f_auto,q_auto/file_000000006a6c8211ba5674dfe1b61b01">
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <link rel="icon" type="image/png" href="icon.png"/>
 <link rel="apple-touch-icon" href="icon.png"/>
-<title>MentoBeam – Yes For PTE | Simulation & Mock Exam Booking</title>
+<title>MentoBeam – Yes For PTE | Simulation Exam Booking</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Montserrat:wght@700;800;900&display=swap" rel="stylesheet"/>
 <link rel="stylesheet" href="theme.css"/>
@@ -538,7 +516,8 @@ const mockDur = () => Math.max(15, Math.min(480, Math.round(Number(mock.duration
 /* the available times of a date that has NO admin-made time slots: opening hours minus approved mock tests and simulation exams (and times already past) */
 function mockFreeTimes(date) {
   if (!date || mock.freeOn === false) return [];
-  const ranges = (Array.isArray(mock.freeRanges) ? mock.freeRanges : []).filter(r => /^\d{2}:\d{2}-\d{2}:\d{2}$/.test(r)).map(r => [mkMin(r.slice(0, 5)), mkMin(r.slice(6))]);   // time ranges the admin added for days without a slot
+  const okR = r => /^\d{2}:\d{2}-\d{2}:\d{2}$/.test(r), p = String(date).split('-').map(Number), own = (mock.freeDayRanges || {})[new Date(p[0], p[1] - 1, p[2]).getDay()];   // each weekday can have its own time range(s)
+  const ranges = (Array.isArray(own) && own.filter(okR).length ? own : (Array.isArray(mock.freeRanges) ? mock.freeRanges : [])).filter(okR).map(r => [mkMin(r.slice(0, 5)), mkMin(r.slice(6))]);
   if (!ranges.length) ranges.push([mkMin(mock.openTime || '09:00'), mkMin(mock.closeTime || '18:00')]);
   const dur = mockDur(), busy = [], now = Date.now(), out = [], seen = {};
   Object.keys(mockAvailIv || {}).forEach(k => { if ((mockAvailIv[k] || 0) > 0 && /^\d{4}-\d{4}$/.test(k)) busy.push([mkHM(k.slice(0, 4)), mkHM(k.slice(5))]); });
