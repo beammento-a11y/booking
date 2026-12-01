@@ -25,10 +25,14 @@ const mkDaysOf = k => { const a = (mkC().dailyDays || {})[k]; return Array.isArr
 const mkDaysLabel = a => a.length === 7 ? 'Every day' : ([1, 2, 3, 4, 5].every(n => a.includes(n)) && a.length === 5 ? 'Mon – Fri' : [1, 2, 3, 4, 5, 6, 0].filter(n => a.includes(n)).map(n => MK_DAYS[n]).join(', '));
 const mkDaysBoxes = (id, sel) => `<div id="${id}" style="display:flex;gap:6px;flex-wrap:wrap">${[1, 2, 3, 4, 5, 6, 0].map(n => `<label style="display:inline-flex;align-items:center;gap:5px;padding:7px 11px;border:1.5px solid #d5dbe6;border-radius:10px;cursor:pointer;font-weight:700;font-size:13px"><input type="checkbox" value="${n}" ${sel.includes(n) ? 'checked' : ''} style="width:auto;margin:0"/>${MK_DAYS[n]}</label>`).join('')}</div>`;
 const mkHmStr = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
-function mkRangePreview(c) {   // the start times students see on a day without a slot (same rule as the student page: every 30 min, the mock test must finish by the end of the range)
-  const open = mkMin(c.openTime || '09:00'), close = mkMin(c.closeTime || '18:00'), dur = c.duration || 60, out = [];
-  for (let m = open; m + dur <= close; m += 30) out.push(fmtTime(mkHmStr(m)) + ' – ' + fmtTime(mkHmStr(m + dur)));
-  return out.length ? out.length + ' times: ' + out.slice(0, 6).join(' · ') + (out.length > 6 ? ' · …' : '') : 'No time fits in this range – make the range longer or the mock test shorter.';
+const mkRangesOf = c => (Array.isArray(c.freeRanges) ? c.freeRanges : []).filter(r => /^\d{2}:\d{2}-\d{2}:\d{2}$/.test(r)).sort();   // 'HH:MM-HH:MM' ranges added for the days without a slot
+function mkRangePreview(c) {   // the start times students see on those days (same rule as the student page: every 30 min, the mock test must finish by the end of the range)
+  const rg = mkRangesOf(c).map(r => [mkMin(r.slice(0, 5)), mkMin(r.slice(6))]); if (!rg.length) rg.push([mkMin(c.openTime || '09:00'), mkMin(c.closeTime || '18:00')]);
+  const dur = c.duration || 60, seen = {}, out = [];
+  rg.forEach(([o, cl]) => { for (let m = o; m + dur <= cl; m += 30) if (!seen[m]) { seen[m] = 1; out.push(m); } });
+  out.sort((x, y) => x - y);
+  const t = out.map(m => fmtTime(mkHmStr(m)) + ' – ' + fmtTime(mkHmStr(m + dur)));
+  return t.length ? t.length + ' times: ' + t.slice(0, 6).join(' · ') + (t.length > 6 ? ' · …' : '') : 'No time fits – make a range longer or the mock test shorter.';
 }
 const mkDailyId = b => b.date + '_' + String(b.time).replace(':', '') + '-' + String(b.endTime).replace(':', '');   // seat counter of a daily slot on one date
 /* change a booking's status and (if it held a seat) give the seat back – in ONE transaction, so the seat count never drifts */
@@ -127,19 +131,21 @@ function mkSlotsHTML() {
       <div class="field"><label>Seats (optional · per day for daily slots)</label><input id="msCap" type="number" min="1" placeholder="No limit"/></div>
       <div class="field" style="flex-basis:100%"><label>Repeat on <span class="muted" style="font-weight:500">(only used when the Date is empty – tick the days of the week)</span></label>${mkDaysBoxes('msDays', [0, 1, 2, 3, 4, 5, 6])}</div>
       <button class="btn btn-primary" data-act="mkSlotAdd">＋ Add slot</button></div></div>
+    <div class="card box"><h3>🕒 Time ranges for the days NOT ticked in “Repeat on”</h3>
+    <p class="help" style="margin-bottom:10px">On a date that has no slot of its own and where no repeating slot is ticked for that day of the week, students see a list of start times. Add the <b>time range(s)</b> for those days here – students only see times <b>inside</b> a range (approved mock tests and simulation exams are left out). You can add more than one range, e.g. 9:00 AM – 12:00 PM and 2:00 PM – 5:00 PM.</p>
+    ${mkRangesOf(mkC()).length ? `<div class="tw" style="margin-bottom:12px"><table><thead><tr><th>Time range</th><th></th></tr></thead><tbody>${mkRangesOf(mkC()).map(r => `<tr><td><b>${fmtTime(r.slice(0, 5))} – ${fmtTime(r.slice(6))}</b></td><td><div class="acts"><button class="btn btn-danger btn-sm" data-act="mkRangeDel" data-r="${r}">Delete</button></div></td></tr>`).join('')}</tbody></table></div>` : `<p class="muted" style="margin-bottom:12px">No range added yet – the default ${fmtTime(mkC().openTime || '09:00')} – ${fmtTime(mkC().closeTime || '18:00')} (Settings tab) is used.</p>`}
+    <div class="fr"><div class="field"><label>Range – from</label><input id="mrFrom" type="time"/></div>
+      <div class="field"><label>Range – until</label><input id="mrTo" type="time"/></div>
+      <button class="btn btn-primary" data-act="mkRangeAdd">＋ Add time range</button></div>
+    <div class="row2" style="margin-top:14px"><div class="field"><label>On those days</label><select id="mfOn"><option value="1" ${mkC().freeOn !== false ? 'selected' : ''}>Show a list of times (inside the ranges)</option><option value="0" ${mkC().freeOn === false ? 'selected' : ''}>Students can only use the time slots I add</option></select></div>
+      <div class="field"><label>Mock test length in minutes</label><input id="mfDur" type="number" min="15" max="480" value="${mkC().duration || 60}"/></div></div>
+    <p class="help" style="margin:4px 0 12px">${esc(mkRangePreview(mkC()))}</p>
+    <button class="btn btn-ghost" data-act="mkRangeSave">💾 Save these two options</button></div>
     <div class="card box"><h3>🔁 Daily repeating time slots</h3>
     <p class="help" style="margin-bottom:10px">These times repeat automatically on the <b>days of the week you tick</b> – no date needed. To add one, leave the <b>Date empty</b> in the form above, tick the days and enter the start and end time. On the days that are not ticked (and on days with no repeating slot at all) the system runs as normal – the available times of the system. They are hidden on a day when a simulation exam uses that time, and times already past or already approved are hidden too. A date that has its own slot below shows only that date's own slots.</p>
     ${dailyKeys.length ? `<div class="tw" style="margin-bottom:12px"><table><thead><tr><th>Time</th><th>Repeats on</th><th>Seats / day</th><th></th></tr></thead><tbody>${dailyKeys.map(k => `<tr><td><b>${fmtTime(k.slice(0, 2) + ':' + k.slice(2, 4))} – ${fmtTime(k.slice(5, 7) + ':' + k.slice(7, 9))}</b></td><td>${mkDaysLabel(mkDaysOf(k))}</td><td>${typeof mkC().daily[k] === 'number' ? mkC().daily[k] : 'No limit'}</td><td><div class="acts"><button class="btn btn-ghost btn-sm" data-act="mkDailyEdit" data-k="${k}">Edit</button><button class="btn btn-danger btn-sm" data-act="mkDailyDel" data-k="${k}">Delete</button></div></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin-bottom:12px">No daily slots yet.</p>'}
     <div class="row2"><div class="field"><label>On a simulation exam day</label><select id="mdEx"><option value="time" ${mkC().dailyEx !== 'day' ? 'selected' : ''}>Hide only the daily times that overlap an exam</option><option value="day" ${mkC().dailyEx === 'day' ? 'selected' : ''}>Hide ALL daily slots on that day</option></select></div>
       <div class="field"><label></label><button class="btn btn-ghost" data-act="mkDailyExSave" style="margin-top:24px">💾 Save this option</button></div></div></div>
-    <div class="card box"><h3>🕒 Times on days without a time slot</h3>
-    <p class="help" style="margin-bottom:10px">On a date that has no slot of its own and where no repeating slot is ticked for that day of the week, students see a list of start times. Set the <b>time range</b> of that list here – students only see times <b>inside</b> this range (times of approved mock tests and simulation exams are left out).</p>
-    <div class="row2"><div class="field"><label>On those days</label><select id="mfOn"><option value="1" ${mkC().freeOn !== false ? 'selected' : ''}>Show a list of times (inside the range)</option><option value="0" ${mkC().freeOn === false ? 'selected' : ''}>Students can only use the time slots I add</option></select></div>
-      <div class="field"><label>Mock test length in minutes</label><input id="mfDur" type="number" min="15" max="480" value="${mkC().duration || 60}"/></div></div>
-    <div class="row2"><div class="field"><label>Time range – from</label><input id="mfOpen" type="time" value="${esc(mkC().openTime || '09:00')}"/></div>
-      <div class="field"><label>Time range – until (the mock test must finish by)</label><input id="mfClose" type="time" value="${esc(mkC().closeTime || '18:00')}"/></div></div>
-    <p class="help" id="mfPrev" style="margin:4px 0 12px">${esc(mkRangePreview(mkC()))}</p>
-    <button class="btn btn-primary" data-act="mkRangeSave">💾 Save time range</button></div>
 
     ${up.length ? Object.keys(byDate).sort().map(d => `<div class="card box"><h3 style="margin:0 0 10px">📅 ${fmtDate(d)}</h3><div class="tw"><table><thead><tr><th>Time</th><th>Seats</th><th>Requests</th><th></th></tr></thead><tbody>${byDate[d].map(s => {
       const act = mkActive(s), pend = act.filter(b => b.status === 'pending').length, apr = act.length - pend, cap = s.capacity == null ? 'No limit' : (s.booked || 0) + ' / ' + s.capacity;
@@ -252,14 +258,34 @@ A.mkDailyEdit = d => {
     mkCfg = Object.assign({}, mkCfg, { daily, dailyDays }); m.close(); toast('Saved', 'ok'); views.mock.paint();
   });
 };
-A.mkRangeSave = (d, btn) => run(btn, async () => {
-  const op = $('#mfOpen').value, cl = $('#mfClose').value, dn = Math.round(Number($('#mfDur').value));
-  if (!op || !cl) throw new Error('Choose the start and the end of the time range.');
-  if (!(dn >= 15 && dn <= 480)) throw new Error('Mock test length must be between 15 and 480 minutes.');
-  if (mkMin(cl) - mkMin(op) < dn) throw new Error('The time range is shorter than one mock test (' + dn + ' min). Make the range longer.');
-  const upd = { openTime: op, closeTime: cl, duration: dn, freeOn: $('#mfOn').value === '1', updatedAt: Date.now() };
+A.mkRangeAdd = (d, btn) => run(btn, async () => {
+  const f = $('#mrFrom').value, t = $('#mrTo').value, c = mkC(), dur = Math.round(Number($('#mfDur').value)) || c.duration || 60;
+  if (!f || !t) throw new Error('Choose the start and the end of the time range.');
+  if (mkMin(t) - mkMin(f) < dur) throw new Error('This range is shorter than one mock test (' + dur + ' min). Make it longer.');
+  const key = f + '-' + t, list = mkRangesOf(c); if (list.includes(key)) throw new Error('This time range is already added.');
+  list.push(key); list.sort();
+  const upd = { freeRanges: list, openTime: list.map(r => r.slice(0, 5)).sort()[0], closeTime: list.map(r => r.slice(6)).sort().pop(), updatedAt: Date.now() };   // open / close = the outer edges, so the booking rules still accept every range
   await db.collection('settings').doc('mock').set(upd, { mergeFields: Object.keys(upd) });
-  mkCfg = Object.assign({}, mkCfg, upd); toast('Time range saved', 'ok'); views.mock.paint();
+  mkCfg = Object.assign({}, mkCfg, upd); toast('Time range added', 'ok'); views.mock.paint();
+});
+A.mkRangeDel = async d => {
+  const list = mkRangesOf(mkC()).filter(r => r !== d.r); if (list.length === mkRangesOf(mkC()).length) return;
+  if (!await confirmBox('Delete the time range ' + fmtTime(d.r.slice(0, 5)) + ' – ' + fmtTime(d.r.slice(6)) + '?', { okText: 'Delete', danger: true, title: 'Delete time range?' })) return;
+  run(null, async () => {
+    const upd = { freeRanges: list, updatedAt: Date.now() };
+    if (list.length) { upd.openTime = list.map(r => r.slice(0, 5)).sort()[0]; upd.closeTime = list.map(r => r.slice(6)).sort().pop(); }
+    await db.collection('settings').doc('mock').set(upd, { mergeFields: Object.keys(upd) });
+    mkCfg = Object.assign({}, mkCfg, upd); toast('Deleted', 'ok'); views.mock.paint();
+  });
+};
+A.mkRangeSave = (d, btn) => run(btn, async () => {
+  const dn = Math.round(Number($('#mfDur').value));
+  if (!(dn >= 15 && dn <= 480)) throw new Error('Mock test length must be between 15 and 480 minutes.');
+  const c = mkC(), rg = mkRangesOf(c).length ? mkRangesOf(c).map(r => [mkMin(r.slice(0, 5)), mkMin(r.slice(6))]) : [[mkMin(c.openTime || '09:00'), mkMin(c.closeTime || '18:00')]];
+  if (!rg.some(r => r[1] - r[0] >= dn)) throw new Error('No time range is long enough for a ' + dn + ' minute mock test.');
+  const upd = { duration: dn, freeOn: $('#mfOn').value === '1', updatedAt: Date.now() };
+  await db.collection('settings').doc('mock').set(upd, { mergeFields: Object.keys(upd) });
+  mkCfg = Object.assign({}, mkCfg, upd); toast('Saved', 'ok'); views.mock.paint();
 });
 A.mkDailyDel = async d => {
   const daily = Object.assign({}, mkCfg.daily || {}); if (!daily[d.k]) return;
